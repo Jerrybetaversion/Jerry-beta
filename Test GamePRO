@@ -1,6 +1,8 @@
--- GamePro v43.3 Clean DevSuite (Final Feature-Freeze Polish) - Signal-Race Audit (0 Races), VehLockInside Default-Restore Fix & Comment, T1-T7 Cap/Dead-State Hardening & Dynamic-Sync Docs.
--- Architektur: Modular (GamePro_v43_3_Modular.zip) ist Single-Source-of-Truth; diese Einzeldatei wird per build_monolith.py deterministisch daraus erzeugt.
+-- GamePro v43.5 Clean DevSuite (Review-Hardened) - Schema-Driven SafeMode/Disarm (Zero Hardcoded Label Lists), SpeedMultiplier 1.0 Sync Fix, Instant AntiJumpForce Restore, Slider Visual Sync & End/F12 Disarm.
+-- Architektur: Modular (GamePro_v43_5_Modular.zip) ist Single-Source-of-Truth; diese Einzeldatei wird per build_monolith.py deterministisch daraus erzeugt.
 -- Nur fuer eigene/autorisierte Spiele. Installation: LocalScript in StarterPlayer > StarterPlayerScripts.
+-- V43.5: Schema-gesteuertes SafeMode (opts.Risky im ConfigSchema statt hardcoded SafeModeRiskyLabels + State-only FlingActive Sync); DisarmAllFeatures nutzt w.Default~=true statt hardcoded keepLabels + synced UI-Sliders (WalkSpeed/JumpPower/SpeedMultiplier) via SetVisual; Env.IsSpeedMultiplierActive() behebt Bug #2 (SyncDynamicDefault blockierte bei Multiplier=1.0); AntiJumpForce stellt Humanoid jetzt sofort per task.defer im Signal-Listener + im Heartbeat wieder her; Disarm-Hotkey auf End (prim.) + F12 (Fallback, CoreGui-unabhaengig); Integration-Tests auf T1-T11 erweitert.
+-- V43.4: 11 Anti-Troll-Features (Anti-Void, Anti-Anchor, Anti-ForceField Intel, Anti-VelocityPush, Anti-CharacterDestroy, Anti-ScreenShake, Anti-ChatMute, Anti-CursorLock, Anti-JumpForce inkl. SyncDynamicDefault-Guard, FixBlink Anti-Strobe, SafeMode Risk-Guard); 6 Combat/Movement-Tools (Kill Aura Multi-Target, Wall Climb, Speed Multiplier default*mult, Anti-Flinch, Anti-Cooldown, Instant Respawn); 3 QoL-Tools (Preset-Configs Legit/Rage/Test/Safe, Disarm-Hotkey F12, Session-Export JSON) + Integration-Tests T1-T10.
 -- V43.3: Vollstaendiger Signal-Race-Audit aller WalkSpeed/JumpPower-Writes (alle Slider/Toggles setzen Flags vor Write); VehLockInside-OFF stellt bei untouched JumpPower jetzt Env.GetDefaultJumpPower() statt hardcoded State.JumpPower wieder her; State.VehLockInside-Guard in Env.SyncDynamicDefault explizit dokumentiert; T1-T7 gegen 200-Eintraege-History-Cap und Dead-State gehaertet; Dynamic-Sync-Limitation in docs/CONFIG_SCHEMA.md & ANTI_TROLL_HANDBOOK.md dokumentiert.
 -- V43.2: Explizite No-Op Fallbacks fuer Env.LoaderStep/Env.LoaderFinish bei Startup.ShowLoader=false; dynamischer Game-Default-Sync via Env.SyncDynamicDefault + Humanoid GetPropertyChangedSignal (WalkSpeed/JumpPower bei untouched State); Integration-Tests auf T1-T7 erweitert; V42.6-Punkte (ClickTP/23 TP-Sites, Grace-on-OFF, Heartbeat Safe-State-Sync) inkl. RunAntiTrollTick & losBanner in docs/VERIFICATION_EXCERPTS.md dokumentiert.
 -- V43.1: Env.LastKnownDefaults + Env.GetDefaultWalkSpeed()/GetDefaultJumpPower() schuetzen Epsilon-Snap im Respawn-Fenster (OriginalHumanoid==nil); Anti-Troll Heartbeat in Env.RunAntiTrollTick() extrahiert fuer echte Integrationstests (T1-T6 inkl. False-Positive- & True-Positive-Trigger); losBanner sofort ausgeblendet bei Alert-Toggle-OFF & nil-Cleanup in V41Cleanup; Modular-SSOT + build_monolith.py + docs/ (USER_GUIDE, CONFIG_SCHEMA, ANTI_TROLL_HANDBOOK).
@@ -123,7 +125,7 @@ local Env = {
 	SliderUndoStack = {}, SearchHistory = {}, ActiveTagFilter = "ALL", FontSizeScale = 1.0,
 	Favorites = {}, Recent = {}, RecentColors = {}, ConfigMergeMode = false, ShowInstanceCount = false, CachedInstanceCount = 0,
 	BaseTextSizes = setmetatable({}, {__mode="k"}),
-	AntiProtections = {AntiFreeze=false, AntiFling=false, AntiBring=false, AntiKill=false, AntiSitLoop=false, AntiBlindBlur=false, AntiStun=false, AntiAnimateTroll=false, AntiPromptSpam=false, AntiTeleport=false, CharacterPhase=false, AntiChatSpam=false, AntiRagdoll=false},
+	AntiProtections = {AntiFreeze=false, AntiFling=false, AntiBring=false, AntiKill=false, AntiSitLoop=false, AntiBlindBlur=false, AntiStun=false, AntiAnimateTroll=false, AntiPromptSpam=false, AntiTeleport=false, CharacterPhase=false, AntiChatSpam=false, AntiRagdoll=false, AntiVoid=false, AntiAnchor=false, AntiForceField=false, AntiVelocityPush=false, AntiCharacterDestroy=false, AntiScreenShake=false, AntiChatMute=false, AntiCursorLock=false, AntiJumpForce=false},
 	AntiTrollConfig = {
 		AntiFling = {Enabled=false, Mode="Notify+Recover", VelocityThreshold=140, AngularThreshold=50, CheckInterval=0.1, NotifyVerbosity="Full", LogToDevLogs=true, SoundAlert=true, LastDetection={Time=nil, Trigger="None", Attacker="None", Count=0}},
 		AntiBring = {Enabled=false, Mode="Notify+Recover", DistanceThreshold=28, RecoveryCooldown=1.0, NotifyVerbosity="Full", LogToDevLogs=true, SoundAlert=true, LastDetection={Time=nil, Trigger="None", Attacker="None", Count=0}},
@@ -138,6 +140,15 @@ local Env = {
 		AntiPromptSpam = {Enabled=false, Mode="Notify+Recover", NotifyVerbosity="Normal", LogToDevLogs=true, SoundAlert=false, LastDetection={Time=nil, Trigger="None", Attacker="None", Count=0}},
 		AntiAnimateTroll = {Enabled=false, Mode="Notify+Recover", NotifyVerbosity="Normal", LogToDevLogs=true, SoundAlert=false, LastDetection={Time=nil, Trigger="None", Attacker="None", Count=0}},
 		CharacterPhase = {Enabled=false, Mode="Notify+Recover", NotifyVerbosity="Minimal", LogToDevLogs=false, SoundAlert=false, LastDetection={Time=nil, Trigger="None", Attacker="None", Count=0}},
+		AntiVoid = {Enabled=false, Mode="Notify+Recover", VoidOffset=25, NotifyVerbosity="Full", LogToDevLogs=true, SoundAlert=true, LastDetection={Time=nil, Trigger="None", Attacker="None", Count=0}},
+		AntiAnchor = {Enabled=false, Mode="Notify+Recover", NotifyVerbosity="Full", LogToDevLogs=true, SoundAlert=true, LastDetection={Time=nil, Trigger="None", Attacker="None", Count=0}},
+		AntiForceField = {Enabled=false, Mode="Notify only", NotifyVerbosity="Normal", LogToDevLogs=true, SoundAlert=false, LastDetection={Time=nil, Trigger="None", Attacker="None", Count=0}},
+		AntiVelocityPush = {Enabled=false, Mode="Notify+Recover", PushThreshold=65, NotifyVerbosity="Normal", LogToDevLogs=true, SoundAlert=false, LastDetection={Time=nil, Trigger="None", Attacker="None", Count=0}},
+		AntiCharacterDestroy = {Enabled=false, Mode="Notify+Recover", NotifyVerbosity="Full", LogToDevLogs=true, SoundAlert=true, LastDetection={Time=nil, Trigger="None", Attacker="None", Count=0}},
+		AntiScreenShake = {Enabled=false, Mode="Notify+Recover", NotifyVerbosity="Normal", LogToDevLogs=true, SoundAlert=false, LastDetection={Time=nil, Trigger="None", Attacker="None", Count=0}},
+		AntiChatMute = {Enabled=false, Mode="Notify+Recover", NotifyVerbosity="Normal", LogToDevLogs=true, SoundAlert=false, LastDetection={Time=nil, Trigger="None", Attacker="None", Count=0}},
+		AntiCursorLock = {Enabled=false, Mode="Notify+Recover", NotifyVerbosity="Normal", LogToDevLogs=true, SoundAlert=false, LastDetection={Time=nil, Trigger="None", Attacker="None", Count=0}},
+		AntiJumpForce = {Enabled=false, Mode="Notify+Recover", NotifyVerbosity="Full", LogToDevLogs=true, SoundAlert=false, LastDetection={Time=nil, Trigger="None", Attacker="None", Count=0}},
 	},
 	CategoryByName = {},
 	UIHandles = {},
@@ -173,7 +184,7 @@ local Env = {
 		["V39 Suite"] = {Parent="Tools", Icon="S"},
 		["Suite V39"] = {Parent="Tools", Icon="S"},
 	},
-	PhaseOriginalCollide = {}, BlindOriginal = {}, ChatSpamTracker = {}, MutedSpammers = {},
+	PhaseOriginalCollide = {}, BlindOriginal = {}, ChatSpamTracker = {}, MutedSpammers = {}, ForceFieldEntities = {}, UserCameraOffsetActive = false,
 	DetectionNotifyLast = {}, DetectionNotifyGlobal = {}, DetectionAttackCounts = {}, DetectionHistory = {}, DETECTION_HISTORY_MAX = CONSTANTS.DETECTION_HISTORY_MAX,
 	LastSafeCFrame = nil, LastSafeHealth = nil, LastUserMoveModTime = 0, LastUserTeleportTime = 0, LastUserKillProtectTime = 0, MemoryBaselineMB = nil,
 	Themes = {
@@ -183,7 +194,7 @@ local Env = {
 		Light = {Accent=Color3.fromRGB(85,125,230), WindowBg=Color3.fromRGB(48,52,64), SidebarBg=Color3.fromRGB(38,42,52), ActiveTabBg=Color3.fromRGB(65,72,92)},
 	},
 	Lang = "DE",
-	ImplementedFeatures = {Fly="local", Noclip="local", AutoBhop="local", ZeroG="local", InfiniteJump="local", ClickTP="server-dependent", GodMode="server-dependent", FastRun="server-dependent", AutoRespawnPos="server-dependent", Spectating="local", OrbitTarget="server-dependent", HeadSit="server-dependent", FlingActive="server-dependent", FakeLag="local", Spinbot="local", ForcefieldBody="local", WeaponSizeMod="local", RapidFire="partial", AimAssist="local", SilentAim="partial", HitboxExpander="local", Triggerbot="partial", TargetHUD="local", MasterESP="local", ChinaHat="local", BulletTracers="local", HitmarkerSound="local", WaypointESP="local", ShowRadar="local", ESPOffScreen="local", VehInvisible="local", VehUnlockAll="server-dependent", VehLockInside="local", VehAccelMod="server-dependent", VehHornBoost="server-dependent", ShowWatermark="local", CustomCrosshair="local", RemoteSpyActive="local", Freecam="local", Fullbright="local", XRayVision="local", KnockbackGun="local", LocalDeleteMode="local", AntiAFK="local", UISounds="local", Streamproof="local", AntiFling="local", AntiBring="local", AntiKill="local", AntiSitLoop="local", AntiBlindBlur="local", AntiStun="local", AntiRagdoll="local", AntiChatSpam="local", AntiTeleport="local", AntiPromptSpam="local", AntiAnimateTroll="local", CharacterPhase="local", BacktrackEnabled="server-dependent", BoneVisibleFallback="local", EnemyFOVCone="local", VehicleESPEnabled="local", ItemESPEnabled="local", SoundESPEnabled="local", AltAccountDetect="local", WeaponSpoofEnabled="local", AntiCheatSpy="local"},
+	ImplementedFeatures = {Fly="local", Noclip="local", AutoBhop="local", ZeroG="local", InfiniteJump="local", ClickTP="server-dependent", GodMode="server-dependent", FastRun="server-dependent", AutoRespawnPos="server-dependent", Spectating="local", OrbitTarget="server-dependent", HeadSit="server-dependent", FlingActive="server-dependent", FakeLag="local", Spinbot="local", ForcefieldBody="local", WeaponSizeMod="local", RapidFire="partial", AimAssist="local", SilentAim="partial", HitboxExpander="local", Triggerbot="partial", TargetHUD="local", MasterESP="local", ChinaHat="local", BulletTracers="local", HitmarkerSound="local", WaypointESP="local", ShowRadar="local", ESPOffScreen="local", VehInvisible="local", VehUnlockAll="server-dependent", VehLockInside="local", VehAccelMod="server-dependent", VehHornBoost="server-dependent", ShowWatermark="local", CustomCrosshair="local", RemoteSpyActive="local", Freecam="local", Fullbright="local", XRayVision="local", KnockbackGun="local", LocalDeleteMode="local", AntiAFK="local", UISounds="local", Streamproof="local", AntiFling="local", AntiBring="local", AntiKill="local", AntiSitLoop="local", AntiBlindBlur="local", AntiStun="local", AntiRagdoll="local", AntiChatSpam="local", AntiTeleport="local", AntiPromptSpam="local", AntiAnimateTroll="local", CharacterPhase="local", BacktrackEnabled="server-dependent", BoneVisibleFallback="local", EnemyFOVCone="local", VehicleESPEnabled="local", ItemESPEnabled="local", SoundESPEnabled="local", AltAccountDetect="local", WeaponSpoofEnabled="local", AntiCheatSpy="local", AntiVoid="server-dependent", AntiAnchor="local", AntiForceField="local", AntiVelocityPush="local", AntiCharacterDestroy="local", AntiScreenShake="local", AntiChatMute="local", AntiCursorLock="local", AntiJumpForce="local", FixBlink="local", SafeMode="local", KillAura="partial", WallClimb="local", SpeedMultiplierEnabled="server-dependent", AntiFlinch="local", AntiCooldown="server-dependent", InstantRespawn="server-dependent"},
 	deletedStack = {},
 	spawnedDummies = {},
 	xrayOriginal = {},
@@ -282,6 +293,8 @@ local Brand = {
 	Rank = "Lifetime",
 	ToggleKey = Enum.KeyCode.RightControl,
 	StreamproofKey = Enum.KeyCode.Insert,
+	DisarmKey = Enum.KeyCode.End,
+	DisarmAltKey = Enum.KeyCode.F12,
 	PanicKey = Enum.KeyCode.Delete
 }
 
@@ -525,19 +538,29 @@ local State = {
 	SoundESPEnabled = false, SoundESPMaxDist = 200,
 	AltAccountDetect = false, AltAccountMaxDays = 30,
 	WeaponSpoofEnabled = false, WeaponSpoofName = "ClassicSword",
-	AntiCheatSpy = false
+	AntiCheatSpy = false,
+	-- V43.4 Combat / Movement / Character Tools
+	KillAura = false, KillAuraRange = 18, KillAuraMaxTargets = 3, KillAuraCooldown = 0.15, KillAuraFaceTarget = false, KillAuraSkipForceField = true,
+	WallClimb = false, WallClimbSpeed = 28,
+	SpeedMultiplierEnabled = false, SpeedMultiplier = 1.0,
+	AntiFlinch = false, AntiCooldown = false, InstantRespawn = false
 }
+
+-- V43.5: Single consistent check whether SpeedMultiplier is actively modifying WalkSpeed (1.0 treated as inactive)
+Env.IsSpeedMultiplierActive = function()
+	return State.SpeedMultiplierEnabled == true and math.abs((State.SpeedMultiplier or 1) - 1.0) >= 0.02
+end
 
 -- V42.5: Self-Feature-Aware Skip (prevents Anti-Troll false positives on user's own features)
 Env.AntiTrollSelfActive = {
 	AntiFling = function()
-		if State.Fly or State.FastRun or State.Noclip or State.ZeroG or State.AirWalk or State.InfiniteJump or State.FlingActive or State.VehicleFly then return true end
+		if State.Fly or State.FastRun or State.Noclip or State.ZeroG or State.AirWalk or State.InfiniteJump or State.FlingActive or State.VehicleFly or State.WallClimb or Env.IsSpeedMultiplierActive() then return true end
 		if Env.WalkSpeedTouched or Env.JumpPowerTouched then return true end
 		if (os.clock() - (Env.LastUserMoveModTime or 0)) < 3 then return true end
 		return false
 	end,
 	AntiBring = function()
-		if State.Fly or State.ClickTP or State.Freecam or State.AirWalk or State.VehicleFly then return true end
+		if State.Fly or State.ClickTP or State.Freecam or State.AirWalk or State.VehicleFly or State.WallClimb or Env.IsSpeedMultiplierActive() then return true end
 		if Env.WalkSpeedTouched then return true end
 		if (os.clock() - (Env.LastUserTeleportTime or 0)) < 2 then return true end
 		return false
@@ -579,6 +602,38 @@ Env.AntiTrollSelfActive = {
 	CharacterPhase = function()
 		return State.Noclip or State.Fly
 	end,
+	AntiVoid = function()
+		if State.Fly or State.Freecam or State.Noclip or State.VehicleFly then return true end
+		if (os.clock() - (Env.LastUserTeleportTime or 0)) < 2 then return true end
+		return false
+	end,
+	AntiAnchor = function()
+		return State.FakeLag == true
+	end,
+	AntiForceField = function()
+		return false
+	end,
+	AntiVelocityPush = function()
+		if State.Fly or State.FastRun or State.Noclip or State.ZeroG or State.AirWalk or State.InfiniteJump or State.FlingActive or State.VehicleFly or State.WallClimb or Env.IsSpeedMultiplierActive() then return true end
+		if Env.WalkSpeedTouched or Env.JumpPowerTouched then return true end
+		if (os.clock() - (Env.LastUserMoveModTime or 0)) < 3 then return true end
+		return false
+	end,
+	AntiCharacterDestroy = function()
+		return (os.clock() - (Env.LastUserKillProtectTime or 0)) < 3
+	end,
+	AntiScreenShake = function()
+		return Env.UserCameraOffsetActive == true
+	end,
+	AntiChatMute = function()
+		return false
+	end,
+	AntiCursorLock = function()
+		return false
+	end,
+	AntiJumpForce = function()
+		return State.VehLockInside or Env.JumpPowerTouched or ((os.clock() - (Env.LastUserMoveModTime or 0)) < 2)
+	end,
 }
 -- V42.6: Central helper to mark user-initiated teleports & sync safe CFrame
 Env.MarkUserTeleport = function(newCF)
@@ -600,22 +655,164 @@ Env.GetDefaultJumpPower = function()
 	if Env.LastKnownDefaults and Runtime.Finite(Env.LastKnownDefaults.JumpPower) then return Env.LastKnownDefaults.JumpPower end
 	return 50
 end
--- V43.2: Syncs dynamic game-side default changes (level-ups, custom maps, buffs) when user hasn't overridden the stat
+-- V43.2/V43.4: Syncs dynamic game-side default changes (level-ups, custom maps, buffs) when user hasn't overridden the stat
+-- V43.4 Anti-JumpForce guard blocks hostile downward JumpPower/JumpHeight nerfs from corrupting stored defaults
 Env.SyncDynamicDefault = function(prop, val)
 	if not Runtime.Finite(val) then return false end
 	if prop == "WalkSpeed" then
-		if Env.WalkSpeedTouched or State.FastRun then return false end
+		if Env.WalkSpeedTouched or State.FastRun or Env.IsSpeedMultiplierActive() then return false end
 		if Env.OriginalHumanoid then Env.OriginalHumanoid.WalkSpeed = val end
 		if Env.LastKnownDefaults then Env.LastKnownDefaults.WalkSpeed = val end
 		return true
 	elseif prop == "JumpPower" then
 		-- Keep State.VehLockInside guard: 'Lock Player Inside Seat' writes hum.JumpPower = 0 while JumpPowerTouched may be false
 		if Env.JumpPowerTouched or State.VehLockInside then return false end
+		local ajfOn = Env.AntiProtections.AntiJumpForce or (Env.AntiTrollConfig.AntiJumpForce and Env.AntiTrollConfig.AntiJumpForce.Enabled)
+		if ajfOn and val < 20 then return false end
 		if Env.OriginalHumanoid then Env.OriginalHumanoid.JumpPower = val end
 		if Env.LastKnownDefaults then Env.LastKnownDefaults.JumpPower = val end
 		return true
+	elseif prop == "JumpHeight" then
+		if Env.JumpPowerTouched or State.VehLockInside then return false end
+		local ajfOn = Env.AntiProtections.AntiJumpForce or (Env.AntiTrollConfig.AntiJumpForce and Env.AntiTrollConfig.AntiJumpForce.Enabled)
+		if ajfOn and val < 2 then return false end
+		if Env.OriginalHumanoid then Env.OriginalHumanoid.JumpHeight = val end
+		return true
 	end
 	return false
+end
+
+-- V43.4 Helpers: ForceField Intel, Speed Multiplier, SafeMode Guard, Instant Respawn & Disarm All
+Env.HasForceField = function(char)
+	if not char then return false end
+	if char:FindFirstChildOfClass("ForceField") then return true end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	return hum ~= nil and hum.MaxHealth == math.huge
+end
+
+-- V43.5: Non-recursive UI sync helpers (prevent slider/toggle UI drift after SpeedMultiplier, SafeMode & Disarm)
+Env.SyncSliderVisual = function(label, val, scopeHint)
+	local updated = 0
+	for _, s in pairs(Env.AllSlidersMap) do
+		if s and s.Label == label and s.SetVisual and (not scopeHint or (s.Scope and string.find(s.Scope, scopeHint, 1, true))) then
+			pcall(s.SetVisual, val)
+			updated += 1
+		end
+	end
+	return updated
+end
+Env.SyncToggleVisual = function(label, val, scopeHint)
+	local updated = 0
+	for _, t in pairs(Env.AllTogglesMap) do
+		if t and t.Label == label and t.SetVisual and (not scopeHint or (t.Scope and string.find(t.Scope, scopeHint, 1, true))) then
+			pcall(t.SetVisual, val)
+			updated += 1
+		end
+	end
+	return updated
+end
+
+Env.ApplySpeedMultiplier = function()
+	local defWS = Env.GetDefaultWalkSpeed()
+	if Env.IsSpeedMultiplierActive() then
+		local target = defWS * (State.SpeedMultiplier or 1.0)
+		if State.SafeMode then target = math.min(target, 32) end
+		State.WalkSpeed = math.clamp(target, 1, 500)
+		Env.WalkSpeedTouched = true
+		Env.LastUserMoveModTime = os.clock()
+		if Env.CachedHum and Env.CachedHum.Parent then Env.CachedHum.WalkSpeed = State.WalkSpeed end
+	else
+		State.WalkSpeed = defWS
+		Env.WalkSpeedTouched = false
+		Env.LastUserMoveModTime = os.clock()
+		if Env.CachedHum and Env.CachedHum.Parent then Env.CachedHum.WalkSpeed = defWS end
+	end
+	Env.SyncSliderVisual("WalkSpeed", State.WalkSpeed, "Settings")
+end
+
+-- V43.5: State-level risky keys (UI toggles declare opts.Risky = true directly in their widget definition & Env.ConfigSchema)
+-- Note: FlingActive is a State-only flag with no UI toggle; if a toggle is added later, tagging {Risky = true} wires it automatically.
+Env.SafeModeRiskyKeys = {
+	Fly = true, Noclip = true, Spinbot = true, FlingActive = true,
+	HitboxExpander = true, SilentMagicBullet = true, KillAura = true,
+	VehicleFly = true, InstantRespawn = true, AntiCooldown = true,
+}
+
+Env.EnforceSafeMode = function(enabled)
+	State.SafeMode = enabled == true
+	if not State.SafeMode then
+		if Env.Notify then Env.Notify("Safe Mode", "Safe Mode deaktiviert (alle Features freigegeben).", "Info") end
+		return 0
+	end
+	local disabled = 0
+	for _, w in pairs(Env.AllTogglesMap) do
+		if w and w.Risky == true and w.Get and w.Get() then
+			pcall(w.Set, false)
+			disabled += 1
+		end
+	end
+	for k in pairs(Env.SafeModeRiskyKeys) do
+		if State[k] == true then State[k] = false end
+	end
+	if Env.WalkSpeedTouched and State.WalkSpeed > 32 then
+		State.WalkSpeed = 32
+		if Env.CachedHum and Env.CachedHum.Parent then Env.CachedHum.WalkSpeed = 32 end
+		Env.SyncSliderVisual("WalkSpeed", 32, "Settings")
+	end
+	if Env.JumpPowerTouched and State.JumpPower > 75 then
+		State.JumpPower = 75
+		if Env.CachedHum and Env.CachedHum.Parent then Env.CachedHum.JumpPower = 75 end
+		Env.SyncSliderVisual("JumpPower", 75, "Settings")
+	end
+	if Env.Notify then
+		Env.Notify("Safe Mode", string.format("Aktiv: %d riskante Features aus; Speed<=32, Jump<=75.", disabled), "Success")
+	end
+	return disabled
+end
+
+Env.TriggerInstantRespawn = function()
+	local hum, root = Env.CachedHum, Env.CachedRoot
+	if not hum or not hum.Parent then return false end
+	if root and root.Parent then State.LastDeathCFrame = root.CFrame end
+	Env.LastUserKillProtectTime = os.clock()
+	Env.LastSafeHealth = 0
+	-- Health=0 + ChangeState(Dead) requests the respawn; SetCore only unlocks Roblox's Esc->Reset button if the game disabled it
+	pcall(function() hum:SetStateEnabled(Enum.HumanoidStateType.Dead, true) end)
+	hum.Health = 0
+	pcall(function() hum:ChangeState(Enum.HumanoidStateType.Dead) end)
+	local sg = game:GetService("StarterGui")
+	pcall(function() sg:SetCore("ResetButtonCallback", true) end)
+	return true
+end
+
+-- V43.5: Schema-driven Disarm (disables every toggle whose Default ~= true and KeepOnDisarm ~= true; zero hardcoded label lists)
+Env.DisarmAllFeatures = function()
+	local count = 0
+	for _, w in pairs(Env.AllTogglesMap) do
+		if w and w.Get and w.Set and (w.Default ~= true) and (not w.KeepOnDisarm) and w.Get() then
+			pcall(w.Set, false)
+			count += 1
+		end
+	end
+	State.SpeedMultiplierEnabled = false State.SpeedMultiplier = 1.0
+	State.KillAura = false State.WallClimb = false State.AntiFlinch = false
+	State.AntiCooldown = false State.InstantRespawn = false State.FixBlink = false
+	State.Fly = false State.Noclip = false State.Freecam = false State.GodMode = false
+	State.AimAssist = false State.SilentAim = false State.Triggerbot = false State.MasterESP = false
+	State.FlingActive = false
+	Env.WalkSpeedTouched = false Env.JumpPowerTouched = false
+	local defWS, defJP = Env.GetDefaultWalkSpeed(), Env.GetDefaultJumpPower()
+	State.WalkSpeed = defWS State.JumpPower = defJP
+	if Env.CachedHum and Env.CachedHum.Parent then
+		Env.CachedHum.WalkSpeed = defWS
+		Env.CachedHum.JumpPower = defJP
+	end
+	Env.SyncSliderVisual("WalkSpeed", defWS, "Settings")
+	Env.SyncSliderVisual("JumpPower", defJP, "Settings")
+	Env.SyncSliderVisual("Speed Multiplier", 1.0, "Settings")
+	Runtime.Log("INFO", string.format("Disarm [End/F12]: %d feature toggle(s) disabled (GUI kept open).", count))
+	if Env.Notify then Env.Notify("Disarm [End/F12]", string.format("%d Features deaktiviert (GUI bleibt aktiv).", count), "Warn") end
+	return count
 end
 
 local UI = {}
@@ -837,7 +1034,7 @@ local function RegisterConfigWidget(map,key,widget,legacyKey)
 	widget.IsAccent=kind=="color" and (label=="menu color" or label=="accent color")
 	widget.IsCrosshair=kind=="color" and (label=="crosshair" or label=="crosshair color" or label=="crosshair shape color")
 	local schema=Env.ConfigSchema[map] or {} Env.ConfigSchema[map]=schema
-	schema[candidate]={Kind=kind,Label=widget.Label or widget.Name,Scope=widget.Scope,Min=widget.Min,Max=widget.Max,Options=widget.Options}
+	schema[candidate]={Kind=kind,Label=widget.Label or widget.Name,Scope=widget.Scope,Min=widget.Min,Max=widget.Max,Options=widget.Options,Risky=widget.Risky==true,KeepOnDisarm=widget.KeepOnDisarm==true}
 	return candidate
 end
 
@@ -894,7 +1091,7 @@ function Runtime.ApplyKeybinds(decoded)
 	local unique,seen={},{}
 	for _,entry in ipairs(proposed) do if not seen[entry.item] then seen[entry.item]=true table.insert(unique,entry) else warn("[GamePro] Duplicate keybind alias:",entry.key) end end
 	proposed=unique
-	local reserved={[Brand.ToggleKey]=true,[Enum.KeyCode.RightShift]=true,[Brand.StreamproofKey]=true,[Brand.PanicKey]=true,[Enum.KeyCode.Home]=true}
+	local reserved={[Brand.ToggleKey]=true,[Enum.KeyCode.RightShift]=true,[Brand.StreamproofKey]=true,[Brand.DisarmKey]=true,[Brand.DisarmAltKey]=true,[Brand.PanicKey]=true,[Enum.KeyCode.Home]=true}
 	local used={}
 	for _,item in ipairs(Env.CustomKeybinds) do if item.Key and not items[item] then used[item.Key]=true end end
 	for _,item in ipairs(Env.ExtraBindsList) do if item.Key and not items[item] then used[item.Key]=true end end
@@ -1135,7 +1332,36 @@ local function refreshCharCache(char)
 		end))
 		table.insert(Env.CharConns, hum:GetPropertyChangedSignal("JumpPower"):Connect(function()
 			if State.Running and generation == Env.CharGeneration and hum.Parent then
-				Env.SyncDynamicDefault("JumpPower", hum.JumpPower)
+				local curJP = hum.JumpPower
+				if not Env.SyncDynamicDefault("JumpPower", curJP) then
+					local cfg = Env.AntiTrollConfig and Env.AntiTrollConfig.AntiJumpForce
+					local ajfOn = Env.AntiProtections.AntiJumpForce or (cfg and cfg.Enabled)
+					local mode = (cfg and cfg.Mode) or "Notify+Recover"
+					if ajfOn and curJP < 20 and hum.UseJumpPower and not Env.AntiTrollSelfActive.AntiJumpForce() and (mode == "Recover only" or mode == "Notify+Recover") then
+						task.defer(function()
+							if State.Running and generation == Env.CharGeneration and hum.Parent and hum.JumpPower < 20 and not Env.AntiTrollSelfActive.AntiJumpForce() then
+								hum.JumpPower = Env.GetDefaultJumpPower()
+							end
+						end)
+					end
+				end
+			end
+		end))
+		table.insert(Env.CharConns, hum:GetPropertyChangedSignal("JumpHeight"):Connect(function()
+			if State.Running and generation == Env.CharGeneration and hum.Parent then
+				local curJH = hum.JumpHeight
+				if not Env.SyncDynamicDefault("JumpHeight", curJH) then
+					local cfg = Env.AntiTrollConfig and Env.AntiTrollConfig.AntiJumpForce
+					local ajfOn = Env.AntiProtections.AntiJumpForce or (cfg and cfg.Enabled)
+					local mode = (cfg and cfg.Mode) or "Notify+Recover"
+					if ajfOn and curJH < 2 and (not hum.UseJumpPower) and not Env.AntiTrollSelfActive.AntiJumpForce() and (mode == "Recover only" or mode == "Notify+Recover") then
+						task.defer(function()
+							if State.Running and generation == Env.CharGeneration and hum.Parent and hum.JumpHeight < 2 and not Env.AntiTrollSelfActive.AntiJumpForce() then
+								hum.JumpHeight = (Env.OriginalHumanoid and Env.OriginalHumanoid.JumpHeight) or 7.2
+							end
+						end)
+					end
+				end
 			end
 		end))
 	end
@@ -1250,6 +1476,7 @@ TrackConn(Svc.Players.PlayerRemoving:Connect(function(plr)
 		end
 	end
 	Env.DetectionAttackCounts[uid] = nil
+	Env.ForceFieldEntities[uid] = nil
 	Env.ChatSpamTracker[uid] = nil
 	Env.FriendCache[uid] = nil
 	Env.FriendPending[uid] = nil
@@ -1412,7 +1639,7 @@ local function CleanupAll()
 			for _,key in ipairs({"menuBlur","ccShader","ghostFolder","gui"}) do if UI[key] then UI[key]:Destroy() UI[key]=nil end end
 			table.clear(Env.ESPPool) table.clear(Env.RadarPool) table.clear(Env.FriendCache) table.clear(Env.FriendPending) table.clear(Env.FriendExpires)
 			Env.EntityCache = {} table.clear(Env.ToastCards) table.clear(Env.ProfilerStats) table.clear(Env.DevLogs) table.clear(Env.Diagnostics) table.clear(Env.ErrorToastLast)
-			State.MacroPlaying = false State.MacroRecording = false Env.LastSafeCFrame = nil Env.LastSafeHealth = nil Env.LastKnownDefaults = {WalkSpeed = nil, JumpPower = nil} table.clear(Env.DetectionHistory) table.clear(Env.DetectionNotifyLast) table.clear(Env.DetectionNotifyGlobal) table.clear(Env.DetectionAttackCounts) table.clear(Env.macroFrames)
+			State.MacroPlaying = false State.MacroRecording = false State.KillAura = false State.WallClimb = false State.SpeedMultiplierEnabled = false State.AntiFlinch = false State.AntiCooldown = false State.InstantRespawn = false State.FixBlink = false Env.LastSafeCFrame = nil Env.LastSafeHealth = nil Env.LastKnownDefaults = {WalkSpeed = nil, JumpPower = nil} table.clear(Env.ForceFieldEntities) table.clear(Env.DetectionHistory) table.clear(Env.DetectionNotifyLast) table.clear(Env.DetectionNotifyGlobal) table.clear(Env.DetectionAttackCounts) table.clear(Env.macroFrames)
 			for _,key in ipairs({"AllTogglesMap","AllSlidersMap","AllDropdownsMap","AllColorsMap","AllExtraBindsMap","CustomKeybinds","ExtraBindsList","AccentFills","AccentTexts","AccentPills","ConfigAliases","ConfigLegacyCounts","ConfigSchema","UIHandles"}) do if type(Env[key])=="table" then table.clear(Env[key]) end end
 		end},
 	}
@@ -1423,7 +1650,7 @@ end
 
 
 -- ============================================================================
--- V43.3 MODULAR CONTEXT & LOADER (Single-Source-of-Truth)
+-- V43.5 MODULAR CONTEXT & LOADER (Single-Source-of-Truth)
 -- ============================================================================
 GP.camera = camera
 GP.Startup = Startup
@@ -1461,7 +1688,7 @@ GP.CleanupAll = CleanupAll
 
 local __BUNDLE_MODULES = {}
 
--- GamePro v43.3 Modular (SSOT) // ui/icons.lua (Vector Icon Engine)
+-- GamePro v43.5 Modular (SSOT) // ui/icons.lua (Vector Icon Engine)
 __BUNDLE_MODULES["ui/icons"] = function(GP)
 	local Runtime, TrackConn = GP.Runtime, GP.TrackConn
 	local camera = GP.camera
@@ -1576,7 +1803,7 @@ __BUNDLE_MODULES["ui/icons"] = function(GP)
 	GP.Icons = Icons
 end
 
--- GamePro v43.3 Modular (SSOT) // ui/setup.lua (ScreenGui, Loader, Overlays, Windows & HSV Color Picker)
+-- GamePro v43.5 Modular (SSOT) // ui/setup.lua (ScreenGui, Loader, Overlays, Windows & HSV Color Picker)
 __BUNDLE_MODULES["ui/setup"] = function(GP)
 	local Startup, Svc, player, Layout, Env, Colors, State, UI = GP.Startup, GP.Svc, GP.player, GP.Layout, GP.Env, GP.Colors, GP.State, GP.UI
 	local Runtime, TrackConn, DragController, corner, stroke, tween, Icons, CleanupAll = GP.Runtime, GP.TrackConn, GP.DragController, GP.corner, GP.stroke, GP.tween, GP.Icons, GP.CleanupAll
@@ -1589,7 +1816,7 @@ __BUNDLE_MODULES["ui/setup"] = function(GP)
 	do
 		local playerGui = player:WaitForChild("PlayerGui")
 		local guiParent = playerGui
-		for _, oldName in ipairs({"TestGameProV14", "GameProSuiteV16", "GameProSuiteV17", "GameProSuiteV17_1", "GameProSuiteV18", "GameProSuiteV19", "GameProSuiteV20", "GameProSuiteV37_1", "GameProSuiteV37_2", "GameProSuiteV38_0", "GameProSuiteV38_1", "GameProSuiteV38_2", "GameProSuiteV38_3", "GameProSuiteV38_4", "GameProSuiteV38_5", "GameProSuiteV38_6", "GameProSuiteV39_0", "GameProSuiteV39_1", "GameProSuiteV39_2", "GameProSuiteV40_0", "GameProSuiteV40_1", "GameProSuiteV41_0", "GameProSuiteV42_0", "GameProSuiteV42_1", "GameProSuiteV42_2", "GameProSuiteV42_3", "GameProSuiteV42_4", "GameProSuiteV42_5", "GameProSuiteV42_6", "GameProSuiteV42_7", "GameProSuiteV43_0", "GameProSuiteV43_1", "GameProSuiteV43_2", "GameProSuiteV43_3"}) do
+		for _, oldName in ipairs({"TestGameProV14", "GameProSuiteV16", "GameProSuiteV17", "GameProSuiteV17_1", "GameProSuiteV18", "GameProSuiteV19", "GameProSuiteV20", "GameProSuiteV37_1", "GameProSuiteV37_2", "GameProSuiteV38_0", "GameProSuiteV38_1", "GameProSuiteV38_2", "GameProSuiteV38_3", "GameProSuiteV38_4", "GameProSuiteV38_5", "GameProSuiteV38_6", "GameProSuiteV39_0", "GameProSuiteV39_1", "GameProSuiteV39_2", "GameProSuiteV40_0", "GameProSuiteV40_1", "GameProSuiteV41_0", "GameProSuiteV42_0", "GameProSuiteV42_1", "GameProSuiteV42_2", "GameProSuiteV42_3", "GameProSuiteV42_4", "GameProSuiteV42_5", "GameProSuiteV42_6", "GameProSuiteV42_7", "GameProSuiteV43_0", "GameProSuiteV43_1", "GameProSuiteV43_2", "GameProSuiteV43_3", "GameProSuiteV43_4", "GameProSuiteV43_5"}) do
 			local oldGui = guiParent:FindFirstChild(oldName)
 			if oldGui then
 				local shutdown = oldGui:FindFirstChild("GameProShutdown")
@@ -1599,7 +1826,7 @@ __BUNDLE_MODULES["ui/setup"] = function(GP)
 		end
 
 		UI.gui = Instance.new("ScreenGui")
-		UI.gui.Name = "GameProSuiteV43_3"
+		UI.gui.Name = "GameProSuiteV43_5"
 		UI.gui.ResetOnSpawn = false
 		UI.gui.IgnoreGuiInset = true
 		UI.gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
@@ -1625,7 +1852,7 @@ __BUNDLE_MODULES["ui/setup"] = function(GP)
 				l.TextColor3 = color l.TextXAlignment = Enum.TextXAlignment.Left l.TextWrapped = true l.ZIndex = 202
 				return l
 			end
-			local title = label(14, 26, Startup.Title .. "  /  V43.3", 20, Color3.new(1,1,1)) title.Font = Enum.Font.GothamBold
+			local title = label(14, 26, Startup.Title .. "  /  V43.5", 20, Color3.new(1,1,1)) title.Font = Enum.Font.GothamBold
 			label(42, 20, Startup.Subtitle, 11, Color3.fromRGB(170, 178, 194))
 			local status = label(76, 24, "Interface initialisieren...", 12, Color3.fromRGB(222, 226, 237))
 			local tips = {"Tip: Home resets panel positions.", "Tip: Search finds controls inside tabs.", "Tip: Save a profile before testing new options.", "Tip: Animations need a compatible rig and permission.", "Tip: Local changes can be overridden by the server."}
@@ -2518,7 +2745,7 @@ __BUNDLE_MODULES["ui/setup"] = function(GP)
 	end
 end
 
--- GamePro v43.3 Modular (SSOT) // ui/widgets.lua (Notifications, Widget Builders, Category Factory & Floating Settings)
+-- GamePro v43.5 Modular (SSOT) // ui/widgets.lua (Notifications, Widget Builders, Category Factory & Floating Settings)
 __BUNDLE_MODULES["ui/widgets"] = function(GP)
 	local Svc, player, CONSTANTS, Layout, Env, Colors, State, UI = GP.Svc, GP.player, GP.CONSTANTS, GP.Layout, GP.Env, GP.Colors, GP.State, GP.UI
 	local Runtime, TrackConn, DragController, RegisterConfigWidget, corner, stroke, tween, Icons = GP.Runtime, GP.TrackConn, GP.DragController, GP.RegisterConfigWidget, GP.corner, GP.stroke, GP.tween, GP.Icons
@@ -2837,12 +3064,17 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP)
 
 		valLbl.Text = formatVal(default)
 
-		local function setVal(v)
+		local function setVisual(v)
 			if not Runtime.Finite(v) then return false end
 			curVal=math.clamp(Runtime.Round(v,decimals or 0),min,max)
 			local r=(curVal-min)/span
 			valLbl.Text = formatVal(curVal)
 			fill.Size = UDim2.new(r, 0, 1, 0)
+			return true
+		end
+
+		local function setVal(v)
+			if not setVisual(v) then return false end
 			local ok=true if type(callback)=="function" then ok=Runtime.Safe(labelText,callback,curVal) end
 			Runtime.MarkUIDirty() return ok
 		end
@@ -2865,7 +3097,7 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP)
 
 		local uniqueKey=(parent.Name or "Root").."_"..labelText
 		local legacyKey=(parent.Parent and parent.Parent.Name or "Root").."_"..labelText
-		RegisterConfigWidget(Env.AllSlidersMap,uniqueKey,{Get=function() return curVal end,Set=setVal,Default=default,Label=labelText,Scope=parent.Name,Min=min,Max=max,Decimals=decimals},legacyKey)
+		RegisterConfigWidget(Env.AllSlidersMap,uniqueKey,{Get=function() return curVal end,Set=setVal,SetVisual=setVisual,Default=default,Label=labelText,Scope=parent.Name,Min=min,Max=max,Decimals=decimals},legacyKey)
 		return holder
 	end
 
@@ -3115,18 +3347,28 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP)
 		end
 
 		local uniqueKey = (parent.Name or "Box") .. "_" .. labelText
-		local obj = {Get = function() return state end, Pill = pill, Dot = dot, Key = nil, BindBtn = keyButton, Label = labelText, Scope=parent.Name}
+		local obj = {Get = function() return state end, Pill = pill, Dot = dot, Key = nil, BindBtn = keyButton, Label = labelText, Scope=parent.Name, Risky = opts.Risky == true, KeepOnDisarm = opts.KeepOnDisarm == true}
 		iconBindingObject = obj
 		table.insert(Env.AccentPills, obj)
 		table.insert(Env.CustomKeybinds, obj)
 		RegisterConfigWidget(Env.AllTogglesMap, uniqueKey, obj)
 
-		function obj.Set(v)
+		function obj.SetVisual(v)
 			if type(v)~="boolean" then return false end
 			state = v
 			pill.BackgroundColor3 = state and Colors.AccentDim or Colors.TrackBg
 			dot.BackgroundColor3 = state and Colors.Accent or Color3.fromRGB(70, 70, 78)
 			tween(dot, 0.15, {Position = state and UDim2.new(1, -14, 0.5, -6) or UDim2.new(0, 2, 0.5, -6)})
+			return true
+		end
+
+		function obj.Set(v)
+			if type(v)~="boolean" then return false end
+			if v == true and obj.Risky and State.SafeMode then
+				Notify("Safe Mode", labelText .. " ist im Safe Mode gesperrt.", "Warn")
+				return false
+			end
+			obj.SetVisual(v)
 			local ok=true if type(callback)=="function" then ok=Runtime.Safe(labelText,callback,state) end
 			if Env.RecordRecentFeature then Env.RecordRecentFeature(obj.ConfigKey or uniqueKey, labelText) end
 			if Env.Favorites[obj.ConfigKey or uniqueKey] and Env.RefreshFavoritesQuickBar then pcall(Env.RefreshFavoritesQuickBar) end
@@ -3753,7 +3995,7 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP)
 	GP.getTargetRoot = getTargetRoot
 end
 
--- GamePro v43.3 Modular (SSOT) // features/combat.lua (Aimbot, Silent Aim, Triggerbot UI & Targeting Engine)
+-- GamePro v43.5 Modular (SSOT) // features/combat.lua (Aimbot, Silent Aim, Triggerbot UI & Targeting Engine)
 __BUNDLE_MODULES["features/combat"] = function(GP)
 	local Env, State, UI, resetHitboxes, Notify, CreateCategory = GP.Env, GP.State, GP.UI, GP.resetHitboxes, GP.Notify, GP.CreateCategory
 	local camera = GP.camera
@@ -3799,9 +4041,9 @@ __BUNDLE_MODULES["features/combat"] = function(GP)
 		Env.UIHandles.gAimHitbox = gAimHitbox
 		gAimHitbox:Toggle("Target Nearest Hitbox Bone", false, function(s) State.AimNearestBone = s end, {Gear = false, Info = true})
 		gAimHitbox:Toggle("Target Head", true, function(s) State.AimHitHead = s end, {Gear = false})
-		gAimHitbox:Toggle("Target Neck", false, function(s) State.AimHitNeck = s end, {Gear = false})
+		gAimHitbox:Toggle("Target Neck", false, function(s) State.AimHitNeck = s end, {Gear = false, KeepOnDisarm = true})
 		gAimHitbox:Toggle("Target Upper Body", true, function(s) State.AimHitUpperBody = s end, {Gear = false})
-		gAimHitbox:Toggle("Target Pelvis", false, function(s) State.AimHitPelvis = s end, {Gear = false})
+		gAimHitbox:Toggle("Target Pelvis", false, function(s) State.AimHitPelvis = s end, {Gear = false, KeepOnDisarm = true})
 		gAimHitbox:Toggle("Target Right Calf", false, function(s) State.AimHitRightCalf = s end, {Gear = false})
 		gAimHitbox:Toggle("Target Left Calf", false, function(s) State.AimHitLeftCalf = s end, {Gear = false})
 
@@ -3853,7 +4095,7 @@ __BUNDLE_MODULES["features/combat"] = function(GP)
 		Env.UIHandles.SubSilent = SubSilent
 		local gSilCore = SubSilent:AddGroupbox("Left", "O", "Silent Aim Core")
 		gSilCore:Toggle("Enable Silent Aim", false, function(s) State.SilentAim = s if s and State.AimAssist then Notify("Combat", "Warnung: Silent Aim & Aimbot gleichzeitig aktiv!", "Warn") end end, {Gear = true})
-		gSilCore:Toggle("Magic Bullet (Shoot Through Walls)", false, function(s) State.SilentMagicBullet = s end, {Gear = true, Info = true})
+		gSilCore:Toggle("Magic Bullet (Shoot Through Walls)", false, function(s) State.SilentMagicBullet = s end, {Gear = true, Risky = true, Info = true})
 		gSilCore:Slider("Hit Chance (Miss % Base)", 1, 100, 100, "%", function(v) State.SilentHitChance = v end)
 		gSilCore:Toggle("Draw Line to Target", false, function(s) State.SilentDrawLine = s end, {
 			Gear = false, Color = State.SilentLineColor, OnColor = function(c)
@@ -3879,7 +4121,7 @@ __BUNDLE_MODULES["features/combat"] = function(GP)
 		local gSilHitbox = SubSilent:AddGroupbox("Left", "B", "Hitbox Targeting System")
 		gSilHitbox:Toggle("Target Nearest Hitbox Bone", false, function(s) State.SilentNearestBone = s end, {Gear = false, Info = true})
 		gSilHitbox:Toggle("Target Head", true, function(s) State.SilentHitHead = s end, {Gear = false})
-		gSilHitbox:Toggle("Target Neck", false, function(s) State.SilentHitNeck = s end, {Gear = false})
+		gSilHitbox:Toggle("Target Neck", false, function(s) State.SilentHitNeck = s end, {Gear = false, KeepOnDisarm = true})
 		gSilHitbox:Toggle("Target Pelvis", true, function(s) State.SilentHitPelvis = s end, {Gear = false})
 		gSilHitbox:Toggle("Target Left Hand", false, function(s) State.SilentHitLeftHand = s end, {Gear = false})
 		gSilHitbox:Toggle("Target Right Hand", false, function(s) State.SilentHitRightHand = s end, {Gear = false})
@@ -3908,7 +4150,7 @@ __BUNDLE_MODULES["features/combat"] = function(GP)
 		gHit:Toggle("Expand Hitboxes", false, function(s)
 			State.HitboxExpander = s
 			if not s then resetHitboxes() end
-		end, {Gear = true})
+		end, {Gear = true, Risky = true})
 		gHit:Slider("Hitbox Size", 2, 25, 6, "m", function(v) State.HitboxSize = v end)
 
 		-- SUB-TAB 3: TRIGGERBOT
@@ -3944,6 +4186,16 @@ __BUNDLE_MODULES["features/combat"] = function(GP)
 		gTrigFilt:Toggle("Filter Ignore Dead", true, function(s) State.TriggerIgnoreDead = s end, {Gear = false})
 		gTrigFilt:Toggle("Filter Ignore Rolling", false, function(s) State.TriggerIgnoreRolling = s end, {Gear = false})
 		gTrigFilt:Toggle("Filter Ignore Invisible", true, function(s) State.TriggerIgnoreInvisible = s end, {Gear = false})
+
+		local gKA = SubTrig:AddGroupbox("Right", "A", "Kill Aura (Multi-Target Auto-Attack)")
+		gKA:Toggle("Enable Kill Aura", false, function(s)
+			State.KillAura = s
+		end, {Gear = true, Risky = true, Info = "Aktiviert ausgeruestetes Tool automatisch gegen nahe Gegner (Multi-Target, clientseitig/spielabhaengig)."})
+		gKA:Slider("Kill Aura Range", 5, 50, 18, " st", function(v) State.KillAuraRange = v end)
+		gKA:Slider("Kill Aura Max Targets", 1, 8, 3, "", function(v) State.KillAuraMaxTargets = v end)
+		gKA:Slider("Kill Aura Cooldown", 0.05, 1.0, 0.15, "s", function(v) State.KillAuraCooldown = v end, 2)
+		gKA:Toggle("Kill Aura Face Target", false, function(s) State.KillAuraFaceTarget = s end, {Gear = false})
+		gKA:Toggle("Kill Aura Skip ForceField", true, function(s) State.KillAuraSkipForceField = s end, {Gear = false})
 	end
 
 
@@ -4161,7 +4413,7 @@ __BUNDLE_MODULES["features/combat"] = function(GP)
 	end
 end
 
--- GamePro v43.3 Modular (SSOT) // features/visuals.lua (Visuals UI & Pooled ESP / Radar / Arrows Engine)
+-- GamePro v43.5 Modular (SSOT) // features/visuals.lua (Visuals UI & Pooled ESP / Radar / Arrows Engine)
 __BUNDLE_MODULES["features/visuals"] = function(GP)
 	local Svc, Layout, Env, Colors, State, UI, Runtime, TrackConn = GP.Svc, GP.Layout, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime, GP.TrackConn
 	local corner, stroke, isPartOfMyChar, CreateCategory = GP.corner, GP.stroke, GP.isPartOfMyChar, GP.CreateCategory
@@ -5028,7 +5280,7 @@ __BUNDLE_MODULES["features/visuals"] = function(GP)
 	end
 end
 
--- GamePro v43.3 Modular (SSOT) // features/player.lua (Player/Self, Waypoints/Teleport, Spawner, Resources & V28 Self Tools)
+-- GamePro v43.5 Modular (SSOT) // features/player.lua (Player/Self, Waypoints/Teleport, Spawner, Resources & V28 Self Tools)
 __BUNDLE_MODULES["features/player"] = function(GP)
 	local Svc, player, Env, Colors, State, UI, TrackConn, corner = GP.Svc, GP.player, GP.Env, GP.Colors, GP.State, GP.UI, GP.TrackConn, GP.corner
 	local restoreNoclipCollision, updateZeroG, applyBodyMaterial, SetFakeLag, UpdateWeaponScale, Notify, CreateCategory, getTargetRoot = GP.restoreNoclipCollision, GP.updateZeroG, GP.applyBodyMaterial, GP.SetFakeLag, GP.UpdateWeaponScale, GP.Notify, GP.CreateCategory, GP.getTargetRoot
@@ -5049,20 +5301,38 @@ __BUNDLE_MODULES["features/player"] = function(GP)
 		gSelf:Toggle("Noclip", false, function(s)
 			State.Noclip = s
 			if not s then restoreNoclipCollision() end
-		end, {Gear = true})
+		end, {Gear = true, Risky = true})
 		gSelf:Toggle("ForceField material (local)", false, function(s) State.ForcefieldBody = s applyBodyMaterial(s) end, {Gear = true})
 		Env.ConfigAliases[Env.AllTogglesMap]["Player_Self_Self_Invisible (ForceField)"]="Player_Self_Self_ForceField material (local)"
 		gSelf:Toggle("Infinite Jump", false, function(s) State.InfiniteJump = s end, {Gear = false})
 		gSelf:Toggle("Zero Gravity", false, function(s) State.ZeroG = s updateZeroG() end, {Gear = true})
 		gSelf:Toggle("FreeCam", false, function(s) State.Freecam = s Env.MarkUserTeleport() if s and camera then Env.freecamCF = camera.CFrame end end, {Gear = true})
-		gSelf:Toggle("Flight Mode", false, function(s) State.Fly = s Env.LastUserMoveModTime = os.clock() if Env.CachedRoot then Env.LastSafeCFrame = Env.CachedRoot.CFrame end end, {Gear = true})
+		gSelf:Toggle("Flight Mode", false, function(s) State.Fly = s Env.LastUserMoveModTime = os.clock() if Env.CachedRoot then Env.LastSafeCFrame = Env.CachedRoot.CFrame end end, {Gear = true, Risky = true})
 		gSelf:Toggle("Fast Run", false, function(s) State.FastRun = s local defWS = Env.GetDefaultWalkSpeed() State.WalkSpeed = s and 45 or defWS Env.WalkSpeedTouched = s Env.LastUserMoveModTime = os.clock() if Env.CachedHum then Env.CachedHum.WalkSpeed = State.WalkSpeed end end, {Gear = true})
 		gSelf:Toggle("Auto BunnyHop", false, function(s) State.AutoBhop = s end, {Gear = false})
-		gSelf:Toggle("Spinbot", false, function(s) State.Spinbot = s end, {Gear = false})
+		gSelf:Toggle("Spinbot", false, function(s) State.Spinbot = s end, {Gear = false, Risky = true})
 		gSelf:Toggle("Impulse Gun (Click)", false, function(s) State.KnockbackGun = s end, {Gear = false})
 		gSelf:Toggle("Freeze Anchor", false, function(s)
 			SetFakeLag(s)
 		end, {Gear = true})
+		gSelf:Toggle("Wall Climb", false, function(s)
+			State.WallClimb = s
+			Env.LastUserMoveModTime = os.clock()
+		end, {Gear = true, Info = "Klettert an Waenden hoch, wenn du mit W dagegen laeufst."})
+		gSelf:Toggle("Anti-Flinch (Block Ragdoll/Fall States)", false, function(s)
+			State.AntiFlinch = s
+			if Env.CachedHum and Env.CachedHum.Parent then
+				pcall(function()
+					Env.CachedHum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, not s)
+					Env.CachedHum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, not s)
+					Env.CachedHum:SetStateEnabled(Enum.HumanoidStateType.Physics, not s)
+					Env.CachedHum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, not s)
+				end)
+			end
+		end, {Gear = true, Info = "Deaktiviert lokale Flinch/Ragdoll/Physics HumanoidStateTypes."})
+		gSelf:Toggle("Auto Instant Respawn", false, function(s)
+			State.InstantRespawn = s
+		end, {Gear = false, Risky = true, Info = "Loest bei Tod sofortigen Client-Reset aus (serverabhaengig)."})
 
 		local gFunc = SubSelf:AddGroupbox("Right", "P", "Functions")
 		gFunc:FullButton("Revive", function()
@@ -5085,11 +5355,25 @@ __BUNDLE_MODULES["features/player"] = function(GP)
 		gFunc:FullButton("Respawn / Suicide", function()
 			if Env.CachedHum then Env.LastUserKillProtectTime = os.clock() Env.LastSafeHealth = 0 Env.CachedHum.Health = 0 end
 		end)
+		gFunc:FullButton("Instant Respawn (Fast Local Reset)", function()
+			if Env.TriggerInstantRespawn and Env.TriggerInstantRespawn() then
+				Notify("Self", "Instant Respawn angefordert (serverabhaengig).", "Info")
+			end
+		end)
 
 		local gSet = SubSelf:AddGroupbox("Right", "S", "Settings")
-		gSet:Slider("WalkSpeed", 16, 500, 16, "", function(v) local defWS = Env.GetDefaultWalkSpeed() if math.abs(v - defWS) < 0.1 then State.WalkSpeed = defWS Env.WalkSpeedTouched = false else State.WalkSpeed = v Env.WalkSpeedTouched = true end Env.LastUserMoveModTime = os.clock() if Env.CachedHum then Env.CachedHum.WalkSpeed = State.WalkSpeed end end)
-		gSet:Slider("JumpPower", 50, 500, 50, "", function(v) local defJP = Env.GetDefaultJumpPower() if math.abs(v - defJP) < 0.1 then State.JumpPower = defJP Env.JumpPowerTouched = false else State.JumpPower = v Env.JumpPowerTouched = true end Env.LastUserMoveModTime = os.clock() if Env.CachedHum then Env.CachedHum.UseJumpPower = true Env.CachedHum.JumpPower = State.JumpPower end end)
+		gSet:Slider("WalkSpeed", 16, 500, 16, "", function(v) if State.SpeedMultiplierEnabled then State.SpeedMultiplierEnabled = false Env.SyncToggleVisual("Enable Speed Multiplier", false, "Settings") end local defWS = Env.GetDefaultWalkSpeed() local effV = State.SafeMode and math.min(v, 32) or v if math.abs(effV - defWS) < 0.1 then State.WalkSpeed = defWS Env.WalkSpeedTouched = false else State.WalkSpeed = effV Env.WalkSpeedTouched = true end Env.LastUserMoveModTime = os.clock() if Env.CachedHum then Env.CachedHum.WalkSpeed = State.WalkSpeed end end)
+		gSet:Slider("JumpPower", 50, 500, 50, "", function(v) local defJP = Env.GetDefaultJumpPower() local effV = State.SafeMode and math.min(v, 75) or v if math.abs(effV - defJP) < 0.1 then State.JumpPower = defJP Env.JumpPowerTouched = false else State.JumpPower = effV Env.JumpPowerTouched = true end Env.LastUserMoveModTime = os.clock() if Env.CachedHum then Env.CachedHum.UseJumpPower = true Env.CachedHum.JumpPower = State.JumpPower end end)
 		gSet:Slider("Base FOV", 60, 120, 70, "deg", function(v) State.BaseFOV = v Env.FOVTouched = true if camera then camera.FieldOfView = v end end)
+		gSet:Toggle("Enable Speed Multiplier", false, function(s)
+			State.SpeedMultiplierEnabled = s
+			Env.ApplySpeedMultiplier()
+		end, {Gear = true, Info = "Multipliziert den dynamischen Spiel-Default (Env.GetDefaultWalkSpeed() * Mult)."})
+		gSet:Slider("Speed Multiplier", 0.5, 5.0, 1.0, "x", function(v)
+			State.SpeedMultiplier = v
+			if State.SpeedMultiplierEnabled then Env.ApplySpeedMultiplier() end
+		end, 2)
+		gSet:Slider("Wall Climb Speed", 10, 80, 28, "", function(v) State.WallClimbSpeed = v end)
 		gSet:Slider("Fly Speed", 25, 300, 85, "", function(v) State.FlySpeed = v end)
 		gSet:Toggle("Apply Speed/Jump on Spawn", false, function(s) State.ApplyMovementOnSpawn = s end, {Gear = false})
 
@@ -5106,6 +5390,9 @@ __BUNDLE_MODULES["features/player"] = function(GP)
 			Gear = true,
 			PopupSlider = {Label = "Speed", Min = 0.10, Max = 5.00, Default = 1.00, Callback = function(v) State.RapidFireSpeed = v end}
 		})
+		gWepMods:Toggle("Anti-Cooldown (Tool.Enabled Loop)", false, function(s)
+			State.AntiCooldown = s
+		end, {Gear = true, Risky = true, Info = "Setzt Tool.Enabled laufend auf true (nur wirksam bei clientseitigen Cooldowns; serverabhaengig)."})
 	end
 
 
@@ -5296,7 +5583,7 @@ __BUNDLE_MODULES["features/player"] = function(GP)
 		local function restoreOffset() for h,v in pairs(offsets) do if h.Parent then h.CameraOffset=v end end table.clear(offsets) end
 		local function restoreAccessories() for p,v in pairs(transparency) do if p.Parent then p.LocalTransparencyModifier=v end end table.clear(transparency) end
 		cameraBox:Toggle("XYZ camera offset",false,function(v)
-			offset=v if not v then restoreOffset() else
+			offset=v Env.UserCameraOffsetActive=v if not v then restoreOffset() else
 				for key,w in pairs(Env.AllTogglesMap) do if key:sub(-#"Shoulder camera offset")=="Shoulder camera offset" and w.Get() then w.Set(false) end end
 			end
 		end,{Gear=false})
@@ -5331,7 +5618,7 @@ __BUNDLE_MODULES["features/player"] = function(GP)
 	end
 end
 
--- GamePro v43.3 Modular (SSOT) // features/vehicle.lua (Vehicle Mods, Auto-Flip & Boosts)
+-- GamePro v43.5 Modular (SSOT) // features/vehicle.lua (Vehicle Mods, Auto-Flip & Boosts)
 __BUNDLE_MODULES["features/vehicle"] = function(GP)
 	local Svc, Env, State, TrackConn, Notify, CreateCategory = GP.Svc, GP.Env, GP.State, GP.TrackConn, GP.Notify, GP.CreateCategory
 
@@ -5445,7 +5732,7 @@ __BUNDLE_MODULES["features/vehicle"] = function(GP)
 	end
 end
 
--- GamePro v43.3 Modular (SSOT) // features/online.lua (Online Player List, Inspector & Reconnect Tools)
+-- GamePro v43.5 Modular (SSOT) // features/online.lua (Online Player List, Inspector & Reconnect Tools)
 __BUNDLE_MODULES["features/online"] = function(GP)
 	local Svc, player, Env, Colors, State, UI, TrackConn, corner = GP.Svc, GP.player, GP.Env, GP.Colors, GP.State, GP.UI, GP.TrackConn, GP.corner
 	local Icons, IsFriendCached, Notify, CreateCategory = GP.Icons, GP.IsFriendCached, GP.Notify, GP.CreateCategory
@@ -5595,7 +5882,7 @@ __BUNDLE_MODULES["features/online"] = function(GP)
 
 end
 
--- GamePro v43.3 Modular (SSOT) // features/tools.lua (Remote Logger, Luau Executor, Misc Keybinds & Personalisation)
+-- GamePro v43.5 Modular (SSOT) // features/tools.lua (Remote Logger, Luau Executor, Misc Keybinds & Personalisation)
 __BUNDLE_MODULES["features/tools"] = function(GP)
 	local Layout, Env, Brand, Colors, State, UI, Runtime, TrackConn = GP.Layout, GP.Env, GP.Brand, GP.Colors, GP.State, GP.UI, GP.Runtime, GP.TrackConn
 	local corner, stroke, Icons, applyBodyMaterial, GetAllEntities, CleanupAll, playUISound, Notify = GP.corner, GP.stroke, GP.Icons, GP.applyBodyMaterial, GP.GetAllEntities, GP.CleanupAll, GP.playUISound, GP.Notify
@@ -5793,7 +6080,7 @@ __BUNDLE_MODULES["features/tools"] = function(GP)
 		local SubGen = CatMisc:AddSubTab("C", "Executor")
 
 		local gMisc = SubGen:AddGroupbox("Left", "=", "Miscellaneous")
-		gMisc:Toggle("Safe Mode", false, function(s) State.SafeMode = s end, {Gear = false})
+		gMisc:Toggle("Safe Mode", false, function(s) Env.EnforceSafeMode(s) end, {Gear = true, Info = "Deaktiviert riskante Features (Fly/Noclip/KillAura/Hitbox/Spinbot) und begrenzt WalkSpeed<=32 & JumpPower<=75."})
 		gMisc:Toggle("Watermark", false, function(s)
 			State.ShowWatermark = s
 			UI.watermark.Visible = s and not State.Streamproof
@@ -5807,6 +6094,12 @@ __BUNDLE_MODULES["features/tools"] = function(GP)
 			UI.crosshairHolder.Visible = s and not State.Streamproof
 		end, {Gear = true, Color = UI.chH.BackgroundColor3, OnColor = SetCrosshairColor})
 		gMisc:Toggle("UI Click Sounds", true, function(s) State.UISounds = s end, {Gear = false})
+
+		gMisc:ButtonRow({
+			{Icon = "B", IconCol = Colors.TextMain, Text = "Disarm All Features [End / F12]", Bg = Colors.ActiveTabBg, OnClick = function()
+				Env.DisarmAllFeatures()
+			end}
+		}, 38)
 
 		gMisc:ButtonRow({
 			{Icon = "X", IconCol = Colors.TextMain, Text = "Panic Unload (Full Cleanup)", Bg = Colors.RedBtn, OnClick = function()
@@ -5988,7 +6281,7 @@ __BUNDLE_MODULES["features/tools"] = function(GP)
 	GP.ApplyCustomBrand = ApplyCustomBrand
 end
 
--- GamePro v43.3 Modular (SSOT) // features/extras/v24_v26.lua (V24 Studio+, V25 Control Center & V26 Interface)
+-- GamePro v43.5 Modular (SSOT) // features/extras/v24_v26.lua (V24 Studio+, V25 Control Center & V26 Interface)
 __BUNDLE_MODULES["features/extras/v24_v26"] = function(GP)
 	local Startup, Svc, player, Layout, Env, Brand, Colors, State = GP.Startup, GP.Svc, GP.player, GP.Layout, GP.Env, GP.Brand, GP.Colors, GP.State
 	local UI, TrackConn, DragController, corner, stroke, Icons, Notify, ApplyAccent = GP.UI, GP.TrackConn, GP.DragController, GP.corner, GP.stroke, GP.Icons, GP.Notify, GP.ApplyAccent
@@ -6135,7 +6428,7 @@ __BUNDLE_MODULES["features/extras/v24_v26"] = function(GP)
 
 		local selfTab = Env.SelfTab
 		local movement = selfTab:AddGroupbox("Left", "@", "Character & Camera")
-		movement:Toggle("Shoulder camera offset", false, function(v) X.Shoulder = v updateOffset() end, {Gear = false})
+		movement:Toggle("Shoulder camera offset", false, function(v) X.Shoulder = v Env.UserCameraOffsetActive = v updateOffset() end, {Gear = false})
 		movement:Slider("Shoulder offset", -5, 5, 2, "", function(v) X.ShoulderX = v updateOffset() end, 1)
 		movement:FullButton("Stand up / recover", function()
 			local h = Env.CachedHum
@@ -6901,7 +7194,7 @@ __BUNDLE_MODULES["features/extras/v24_v26"] = function(GP)
 	end
 end
 
--- GamePro v43.3 Modular (SSOT) // features/esp_builder.lua (V27 Standalone Visual ESP Builder)
+-- GamePro v43.5 Modular (SSOT) // features/esp_builder.lua (V27 Standalone Visual ESP Builder)
 __BUNDLE_MODULES["features/esp_builder"] = function(GP)
 	local Svc, player, Layout, Env, Colors, State, UI, Runtime = GP.Svc, GP.player, GP.Layout, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime
 	local TrackConn, DragController, corner, stroke, Icons, Notify, CreateCategory = GP.TrackConn, GP.DragController, GP.corner, GP.stroke, GP.Icons, GP.Notify, GP.CreateCategory
@@ -7795,7 +8088,7 @@ __BUNDLE_MODULES["features/esp_builder"] = function(GP)
 	end
 end
 
--- GamePro v43.3 Modular (SSOT) // config/manager.lua (JSON Serialization, Share-Codes, Diff & Profile UI)
+-- GamePro v43.5 Modular (SSOT) // config/manager.lua (JSON Serialization, Share-Codes, Diff & Profile UI)
 __BUNDLE_MODULES["config/manager"] = function(GP)
 	local Svc, player, Env, Colors, State, UI, Runtime, corner = GP.Svc, GP.player, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime, GP.corner
 	local stroke, playUISound, Notify, addBottomBorder, CreateCategory = GP.stroke, GP.playUISound, GP.Notify, GP.addBottomBorder, GP.CreateCategory
@@ -8003,6 +8296,151 @@ __BUNDLE_MODULES["config/manager"] = function(GP)
 		Env.ExportProfile = SerializeCurrentConfig
 		Env.ImportProfile = ApplySerializedConfig
 
+		-- V43.4 QoL #1: Preset-Configs (Legit / Rage / Test / Safe)
+		local function setToggleByLabel(lbl, val)
+			for _, w in pairs(Env.AllTogglesMap) do
+				if w and w.Label == lbl and w.Set then pcall(w.Set, val) end
+			end
+		end
+		local function setSliderByLabel(lbl, val)
+			for _, w in pairs(Env.AllSlidersMap) do
+				if w and w.Label == lbl and w.Set then pcall(w.Set, val) end
+			end
+		end
+		local function setDropdownByLabel(lbl, val)
+			for _, w in pairs(Env.AllDropdownsMap) do
+				if w and w.Label == lbl and w.Set then pcall(w.Set, val) end
+			end
+		end
+		Env.ApplyPreset = function(presetName)
+			Env.DisarmAllFeatures()
+			if presetName == "Legit" then
+				setToggleByLabel("Safe Mode", true)
+				setToggleByLabel("Enable Aimbot", true)
+				setSliderByLabel("Global Smooth", 68)
+				setSliderByLabel("Horizontal Smooth", 68)
+				setSliderByLabel("Vertical Smooth", 68)
+				setSliderByLabel("FOV Size", 5.5)
+				setDropdownByLabel("Aim Humanization Curve", "Cubic Bezier (Human)")
+				setToggleByLabel("Enable ESP", true)
+				setToggleByLabel("Box", true)
+				setToggleByLabel("Name", true)
+				setToggleByLabel("Health Bar", true)
+				setToggleByLabel("Anti-Fling (Physics Shield)", true)
+				setToggleByLabel("Anti-Bring (Remote & Pos Guard)", true)
+				setToggleByLabel("Anti-Void (Fall Recovery)", true)
+			elseif presetName == "Rage" then
+				setToggleByLabel("Safe Mode", false)
+				setToggleByLabel("Enable Silent Aim", true)
+				setToggleByLabel("Expand Hitboxes", true)
+				setSliderByLabel("Hitbox Size", 10)
+				setToggleByLabel("Enable Kill Aura", true)
+				setToggleByLabel("Enable Speed Multiplier", true)
+				setSliderByLabel("Speed Multiplier", 2.0)
+				setToggleByLabel("Enable ESP", true)
+				setToggleByLabel("Box", true)
+				setToggleByLabel("3D Highlight", true)
+				setToggleByLabel("Enable Radar", true)
+				setToggleByLabel("Anti-Fling (Physics Shield)", true)
+				setToggleByLabel("Anti-Kill (Exploit Shield)", true)
+			elseif presetName == "Test" then
+				setToggleByLabel("Safe Mode", false)
+				setToggleByLabel("Performance Metrics Overlay", true)
+				setToggleByLabel("Show Sparklines HUD", true)
+				setToggleByLabel("Visualize HRP & Hitbox Bounds", true)
+				setToggleByLabel("Watermark", true)
+				setToggleByLabel("Anti-Fling (Physics Shield)", true)
+				setToggleByLabel("Anti-Bring (Remote & Pos Guard)", true)
+				setToggleByLabel("Anti-Void (Fall Recovery)", true)
+			elseif presetName == "Safe" then
+				setToggleByLabel("Safe Mode", true)
+				setToggleByLabel("Watermark", true)
+				setToggleByLabel("Anti-Fling (Physics Shield)", true)
+				setToggleByLabel("Anti-Bring (Remote & Pos Guard)", true)
+				setToggleByLabel("Anti-Kill (Exploit Shield)", true)
+				setToggleByLabel("Anti-Void (Fall Recovery)", true)
+				setToggleByLabel("Anti-Anchor (Root & Foreign Welds)", true)
+				setToggleByLabel("Anti-VelocityPush (Knockback Shield)", true)
+				setToggleByLabel("Anti-ScreenShake (Camera Stabilizer)", true)
+				setToggleByLabel("Anti-CursorLock (Mouse Unlocker)", true)
+				setToggleByLabel("Anti-JumpForce (Jump Nerf Shield)", true)
+				setToggleByLabel("Fix Blink (Anti-Strobe Guard)", true)
+			else
+				return false
+			end
+			Runtime.Log("INFO", "Applied Preset: " .. tostring(presetName))
+			Notify("Presets", "Preset '" .. tostring(presetName) .. "' angewendet!", "Success")
+			return true
+		end
+
+		-- V43.4 QoL #3: Full Session-Export (JSON: Logs + Diagnostics + State + Detections)
+		local function sanitizeForJSON(val, depth)
+			depth = (depth or 0) + 1
+			if depth > 5 then return tostring(val) end
+			local tv = typeof(val)
+			if tv == "boolean" or tv == "string" then return val
+			elseif tv == "number" then return Runtime.Finite(val) and val or tostring(val)
+			elseif tv == "Color3" then return {R = Runtime.Round(val.R, 3), G = Runtime.Round(val.G, 3), B = Runtime.Round(val.B, 3)}
+			elseif tv == "Vector3" then return {X = Runtime.Round(val.X, 2), Y = Runtime.Round(val.Y, 2), Z = Runtime.Round(val.Z, 2)}
+			elseif tv == "CFrame" then local p = val.Position return {X = Runtime.Round(p.X, 2), Y = Runtime.Round(p.Y, 2), Z = Runtime.Round(p.Z, 2)}
+			elseif tv == "table" then
+				local out = {}
+				for k, v in pairs(val) do
+					if type(k) == "string" or type(k) == "number" then
+						local sv = sanitizeForJSON(v, depth)
+						if sv ~= nil then out[tostring(k)] = sv end
+					end
+				end
+				return out
+			end
+			return nil
+		end
+		Env.ExportSessionJSON = function()
+			local detSlice = {}
+			for i = 1, math.min(#Env.DetectionHistory, 50) do
+				table.insert(detSlice, Env.DetectionHistory[i])
+			end
+			local payload = {
+				Version = "v43.5",
+				ExportedAt = os.date("%Y-%m-%d %H:%M:%S"),
+				PlaceId = game.PlaceId,
+				JobId = game.JobId,
+				Player = {Name = player.Name, DisplayName = player.DisplayName, UserId = player.UserId},
+				Performance = {
+					FPS = Env.CurrentFPS or 0,
+					MemoryMB = Runtime.Round(gcinfo() / 1024, 2),
+					Connections = #Env.Connections,
+					PrunedTotal = Env.PrunedConnectionsTotal or 0,
+				},
+				State = sanitizeForJSON(State),
+				AntiProtections = sanitizeForJSON(Env.AntiProtections),
+				Diagnostics = sanitizeForJSON(Env.Diagnostics),
+				DevLogs = sanitizeForJSON(Env.DevLogs),
+				DetectionHistory = sanitizeForJSON(detSlice),
+				ProfilerStats = sanitizeForJSON(Env.ProfilerStats),
+			}
+			local ok, json = pcall(function() return Svc.Http:JSONEncode(payload) end)
+			if not ok or type(json) ~= "string" then
+				Notify("Session Export", "JSON encoding failed.", "Alert")
+				return nil
+			end
+			if setclipboard then pcall(setclipboard, json) end
+			if type(writefile) == "function" then
+				if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder("GamePro") then pcall(makefolder, "GamePro") end
+				pcall(writefile, "GamePro/session_" .. os.date("%Y%m%d_%H%M%S") .. ".json", json)
+			end
+			pcall(function()
+				local pg = player:FindFirstChildOfClass("PlayerGui")
+				if pg then
+					local sv = pg:FindFirstChild("GamePro_SessionExport") or Instance.new("StringValue", pg)
+					sv.Name = "GamePro_SessionExport"
+					sv.Value = json
+				end
+			end)
+			Notify("Session Export", string.format("Session-JSON exportiert (%d Bytes, %d Logs, %d Diag).", #json, #Env.DevLogs, #Env.Diagnostics), "Success")
+			return json
+		end
+
 		local gCfgList = SubMgr:AddGroupbox("Left", "C", "Configs")
 
 		local cSearchRow = Instance.new("Frame", gCfgList.Frame)
@@ -8179,6 +8617,17 @@ __BUNDLE_MODULES["config/manager"] = function(GP)
 			end))
 		end
 
+		gCfgRight:Section("Quick Presets (v43.5)")
+		gCfgRight:ButtonRow({
+			{Text = "Legit", OnClick = function() Env.ApplyPreset("Legit") end},
+			{Text = "Rage", OnClick = function() Env.ApplyPreset("Rage") end},
+			{Text = "Test", OnClick = function() Env.ApplyPreset("Test") end},
+			{Text = "Safe", OnClick = function() Env.ApplyPreset("Safe") end},
+		})
+		gCfgRight:FullButton("Export Full Session JSON (Logs + Diag + State)", function()
+			local json = Env.ExportSessionJSON()
+			if json and newNameInput then newNameInput.Text = json:sub(1, 2048) end
+		end)
 		gCfgRight:FullButton("Export JSON to Input / Clipboard", function()
 			local json = SerializeCurrentConfig()
 			if newNameInput then newNameInput.Text = json end
@@ -8350,7 +8799,7 @@ __BUNDLE_MODULES["config/manager"] = function(GP)
 	end
 end
 
--- GamePro v43.3 Modular (SSOT) // features/devsuite.lua (V31 DevSuite, Profiler, Unit & Integration Self-Tests T1-T7, V35.8 UX)
+-- GamePro v43.5 Modular (SSOT) // features/devsuite.lua (V31 DevSuite, Profiler, Unit & Integration Self-Tests T1-T11, V35.8 UX)
 __BUNDLE_MODULES["features/devsuite"] = function(GP)
 	local Startup, Svc, player, mouse, Env, Colors, State, UI = GP.Startup, GP.Svc, GP.player, GP.mouse, GP.Env, GP.Colors, GP.State, GP.UI
 	local Runtime, TrackConn, DragController, RegisterConfigWidget, corner, stroke, Icons, GetAllEntities = GP.Runtime, GP.TrackConn, GP.DragController, GP.RegisterConfigWidget, GP.corner, GP.stroke, GP.Icons, GP.GetAllEntities
@@ -8369,13 +8818,13 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 	do
 		local Lang = {
 			DE = {
-				Ready = "v43.3 Clean DevSuite bereit: Konfigurierbares ESP (Standard 1 ms), Diagnostics, Profiler & Dev-Tools.",
+				Ready = "v43.5 Clean DevSuite bereit: Konfigurierbares ESP (Standard 1 ms), Diagnostics, Profiler & Dev-Tools.",
 				Copied = "In das Kopierfeld uebertragen.",
 				Cleared = "Geleert.",
 				TestsDone = "Unit-Tests abgeschlossen.",
 			},
 			EN = {
-				Ready = "v43.3 Clean DevSuite ready: Configurable ESP (default 1 ms), Diagnostics, Profiler & Dev-Tools.",
+				Ready = "v43.5 Clean DevSuite ready: Configurable ESP (default 1 ms), Diagnostics, Profiler & Dev-Tools.",
 				Copied = "Copied to output field.",
 				Cleared = "Cleared.",
 				TestsDone = "Unit tests completed.",
@@ -8450,6 +8899,7 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 			{Text = "Copy", OnClick = function() refreshDiag() if setclipboard then pcall(setclipboard, diagBox.Text) end Notify("Diagnostics", Env.T("Copied"), "Info") end},
 			{Text = "Clear", OnClick = function() table.clear(Env.Diagnostics) refreshDiag() Notify("Diagnostics", Env.T("Cleared"), "Info") end},
 		})
+		gDiag:FullButton("Export Full Session JSON (Logs + Diag + State)", function() if Env.ExportSessionJSON then Env.ExportSessionJSON() end end)
 
 		local gMem = SubDiag:AddGroupbox("Left", "R", "Memory & Connection Monitor")
 		local memBox = makeReadout(gMem.Frame, 115, "Click Refresh to inspect tables...")
@@ -8581,7 +9031,7 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 			Runtime.Log("INFO", string.format("Unit-Tests: %d passed, %d failed", passed, failed))
 			Notify("Unit-Tests", Env.T("TestsDone"), failed == 0 and "Success" or "Warn")
 		end)
-		gTests:FullButton("Run Anti-Troll Integration Tests (T1-T7)", function()
+		gTests:FullButton("Run Anti-Troll Integration Tests (T1-T11)", function()
 			local passed, failed = 0, 0
 			local log = {}
 			local function check(name, cond)
@@ -8597,10 +9047,15 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 				SafeCF = Env.LastSafeCFrame, SafeHP = Env.LastSafeHealth, OrigHum = Env.OriginalHumanoid,
 				LastDefWS = Env.LastKnownDefaults and Env.LastKnownDefaults.WalkSpeed,
 				LastDefJP = Env.LastKnownDefaults and Env.LastKnownDefaults.JumpPower,
+				SafeMode = State.SafeMode, AntiVoid = State.AntiVoid, SpeedMultOn = State.SpeedMultiplierEnabled, SpeedMult = State.SpeedMultiplier,
+				SafeGround = State.SafeGroundPos,
 				APFling = Env.AntiProtections.AntiFling, APBring = Env.AntiProtections.AntiBring, APKill = Env.AntiProtections.AntiKill, APTP = Env.AntiProtections.AntiTeleport,
+				APVoid = Env.AntiProtections.AntiVoid, APPush = Env.AntiProtections.AntiVelocityPush, APJump = Env.AntiProtections.AntiJumpForce,
 				ATCFling = Env.AntiTrollConfig.AntiFling.Enabled, ATCBring = Env.AntiTrollConfig.AntiBring.Enabled, ATCKill = Env.AntiTrollConfig.AntiKill.Enabled,
+				ATCVoid = Env.AntiTrollConfig.AntiVoid.Enabled, ATCPush = Env.AntiTrollConfig.AntiVelocityPush.Enabled, ATCJump = Env.AntiTrollConfig.AntiJumpForce.Enabled,
 				DetCountBefore = #Env.DetectionHistory,
 				AtkFling = Env.DetectionAttackCounts["AntiFling"], AtkBring = Env.DetectionAttackCounts["AntiBring"], AtkKill = Env.DetectionAttackCounts["AntiKill"],
+				AtkVoid = Env.DetectionAttackCounts["AntiVoid"], AtkPush = Env.DetectionAttackCounts["AntiVelocityPush"], AtkJump = Env.DetectionAttackCounts["AntiJumpForce"],
 			}
 			local function clearMoveFlags()
 				State.Fly = false State.FastRun = false State.Noclip = false State.ZeroG = false State.AirWalk = false
@@ -8696,14 +9151,82 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 				local dynProtected = (Env.GetDefaultWalkSpeed() == 24)
 				local loaderSafe = (type(Env.LoaderStep) == "function") and (type(Env.LoaderFinish) == "function")
 				check("T7 Dynamic-Default Sync & Loader No-Op", dynUpdated and dynProtected and loaderSafe)
+
+				-- T8: V43.4 Anti-Void, Anti-VelocityPush & Anti-JumpForce real tick triggers
+				clearMoveFlags()
+				State.SafeMode = false
+				State.AntiVoid = true Env.AntiProtections.AntiVoid = true Env.AntiTrollConfig.AntiVoid.Enabled = true
+				Env.AntiProtections.AntiVelocityPush = true Env.AntiTrollConfig.AntiVelocityPush.Enabled = true
+				Env.AntiProtections.AntiJumpForce = true Env.AntiTrollConfig.AntiJumpForce.Enabled = true
+				local aV = Env.DetectionAttackCounts["AntiVoid"] or 0
+				local aP = Env.DetectionAttackCounts["AntiVelocityPush"] or 0
+				local aJ = Env.DetectionAttackCounts["AntiJumpForce"] or 0
+				Env.RunAntiTrollTick(0.016, {rootCFrame = CFrame.new(0, -490, 0), destroyY = -500, rootVelocity = Vector3.new(90, 0, 0), jumpPower = 0, useJumpPower = true, health = 100, suppressRecover = true})
+				local v8Ok = ((Env.DetectionAttackCounts["AntiVoid"] or 0) == aV + 1) and ((Env.DetectionAttackCounts["AntiVelocityPush"] or 0) == aP + 1) and ((Env.DetectionAttackCounts["AntiJumpForce"] or 0) == aJ + 1)
+				local ajfBlocked = (Env.SyncDynamicDefault("JumpPower", 0) == false)
+				check("T8 AntiVoid/Push/JumpForce Real-Tick", v8Ok and ajfBlocked)
+
+				-- T9: Speed Multiplier (default*mult) + SafeMode Guard
+				clearMoveFlags()
+				State.SafeMode = false
+				Env.OriginalHumanoid = {WalkSpeed = 20, JumpPower = 50, UseJumpPower = true, JumpHeight = 7.2, PlatformStand = false}
+				Env.LastKnownDefaults = {WalkSpeed = 20, JumpPower = 50}
+				State.SpeedMultiplierEnabled = true State.SpeedMultiplier = 1.5 Env.ApplySpeedMultiplier()
+				local multOn = (State.WalkSpeed == 30) and (Env.WalkSpeedTouched == true)
+				State.SpeedMultiplier = 1.0 Env.ApplySpeedMultiplier()
+				local multOff = (State.WalkSpeed == 20) and (Env.WalkSpeedTouched == false)
+				State.SafeMode = true
+				local flyBlocked = (State.Set("Fly", true) == false) and (State.Fly == false)
+				State.SafeMode = false
+				check("T9 SpeedMultiplier & SafeMode Guard", multOn and multOff and flyBlocked)
+
+				-- T10: DisarmAllFeatures keeps GUI alive + ExportSessionJSON valid schema
+				State.KillAura = true State.WallClimb = true
+				Env.DisarmAllFeatures()
+				local disarmOk = (State.Running == true) and (State.KillAura == false) and (State.WallClimb == false)
+				local sessJson = Env.ExportSessionJSON and Env.ExportSessionJSON() or nil
+				local okDec, dec = sessJson and pcall(function() return Svc.Http:JSONDecode(sessJson) end) or false, nil
+				local exportOk = okDec and type(dec) == "table" and dec.Version == "v43.5" and type(dec.State) == "table" and type(dec.DevLogs) == "table"
+				check("T10 Disarm [End/F12] & Session-Export JSON", disarmOk and exportOk)
+
+				-- T11: V43.5 Bug & UX Regressions (Multiplier=1.0 Dynamic-Sync, Schema-Risky SafeMode, Slider Visual Sync)
+				clearMoveFlags()
+				State.SafeMode = false
+				Env.OriginalHumanoid = {WalkSpeed = 16, JumpPower = 50, UseJumpPower = true, JumpHeight = 7.2, PlatformStand = false}
+				Env.LastKnownDefaults = {WalkSpeed = 16, JumpPower = 50}
+				-- Bug 2 regression: SpeedMultiplierEnabled=true + Multiplier=1.0 must NOT block SyncDynamicDefault
+				State.SpeedMultiplierEnabled = true State.SpeedMultiplier = 1.0
+				local bug2Fixed = (Env.SyncDynamicDefault("WalkSpeed", 22) == true) and (Env.GetDefaultWalkSpeed() == 22)
+				-- UX 1 & 2 regression: ApplySpeedMultiplier & DisarmAllFeatures visually sync WalkSpeed slider
+				State.SpeedMultiplier = 1.5 Env.ApplySpeedMultiplier()
+				local wsSlider = nil
+				for _, s in pairs(Env.AllSlidersMap) do if s and s.Label == "WalkSpeed" and s.Scope and string.find(s.Scope, "Settings", 1, true) then wsSlider = s break end end
+				local ux1Ok = (wsSlider ~= nil) and (wsSlider.Get() == 33)
+				Env.DisarmAllFeatures()
+				local ux2Ok = (wsSlider ~= nil) and (wsSlider.Get() == 22) and (State.WalkSpeed == 22)
+				-- Bug 1 & Schema regression: risky toggle blocked in SafeMode + FlingActive cleared
+				State.FlingActive = true
+				Env.EnforceSafeMode(true)
+				local riskyToggle = nil
+				for _, w in pairs(Env.AllTogglesMap) do if w and w.Risky == true then riskyToggle = w break end end
+				local bug1Ok = (State.FlingActive == false) and (riskyToggle ~= nil) and (riskyToggle.Set(true) == false)
+				Env.EnforceSafeMode(false)
+				check("T11 V43.5 Bug1/2 & Slider-Sync", bug2Fixed and ux1Ok and ux2Ok and bug1Ok)
 			end)
 			while #Env.DetectionHistory > snap.DetCountBefore do table.remove(Env.DetectionHistory, 1) end
 			Env.DetectionAttackCounts["AntiFling"] = snap.AtkFling
 			Env.DetectionAttackCounts["AntiBring"] = snap.AtkBring
 			Env.DetectionAttackCounts["AntiKill"] = snap.AtkKill
+			Env.DetectionAttackCounts["AntiVoid"] = snap.AtkVoid
+			Env.DetectionAttackCounts["AntiVelocityPush"] = snap.AtkPush
+			Env.DetectionAttackCounts["AntiJumpForce"] = snap.AtkJump
 			Env.AntiProtections.AntiFling = snap.APFling Env.AntiProtections.AntiBring = snap.APBring
 			Env.AntiProtections.AntiKill = snap.APKill Env.AntiProtections.AntiTeleport = snap.APTP
+			Env.AntiProtections.AntiVoid = snap.APVoid Env.AntiProtections.AntiVelocityPush = snap.APPush Env.AntiProtections.AntiJumpForce = snap.APJump
 			Env.AntiTrollConfig.AntiFling.Enabled = snap.ATCFling Env.AntiTrollConfig.AntiBring.Enabled = snap.ATCBring Env.AntiTrollConfig.AntiKill.Enabled = snap.ATCKill
+			Env.AntiTrollConfig.AntiVoid.Enabled = snap.ATCVoid Env.AntiTrollConfig.AntiVelocityPush.Enabled = snap.ATCPush Env.AntiTrollConfig.AntiJumpForce.Enabled = snap.ATCJump
+			State.SafeMode = snap.SafeMode State.AntiVoid = snap.AntiVoid State.SafeGroundPos = snap.SafeGround
+			State.SpeedMultiplierEnabled = snap.SpeedMultOn State.SpeedMultiplier = snap.SpeedMult
 			State.Fly = snap.Fly State.ClickTP = snap.ClickTP State.Freecam = snap.Freecam State.GodMode = snap.GodMode
 			State.FastRun = snap.FastRun State.VehicleFly = snap.VehicleFly State.Noclip = snap.Noclip State.ZeroG = snap.ZeroG
 			State.AirWalk = snap.AirWalk State.InfiniteJump = snap.InfiniteJump State.FlingActive = snap.FlingActive State.ForcefieldBody = snap.ForcefieldBody
@@ -9418,7 +9941,7 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 
 end
 
--- GamePro v43.3 Modular (SSOT) // features/protection.lua (V32 Metatable Guards, Env.RunAntiTrollTick & 0.25s Slow-Loop)
+-- GamePro v43.5 Modular (SSOT) // features/protection.lua (V32 Metatable Guards, Env.RunAntiTrollTick & 0.25s Slow-Loop)
 __BUNDLE_MODULES["features/protection"] = function(GP)
 	local Svc, player, mouse, Env, Colors, State, UI, Runtime = GP.Svc, GP.player, GP.mouse, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime
 	local TrackConn, DragController, corner, stroke, isPartOfMyChar, Notify, NotifyDetection, CreateCategory = GP.TrackConn, GP.DragController, GP.corner, GP.stroke, GP.isPartOfMyChar, GP.Notify, GP.NotifyDetection, GP.CreateCategory
@@ -9911,7 +10434,7 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 
 		gTrollL:Toggle("Detection Notifications", State.NotifyOnDetection, function(s)
 			State.NotifyOnDetection = s
-		end, {Gear = false, Info = "Zeigt gedrosselte Warn-Toasts an, wenn ein Anti-Troll-Schutz ausloest."})
+		end, {Gear = false, KeepOnDisarm = true, Info = "Zeigt gedrosselte Warn-Toasts an, wenn ein Anti-Troll-Schutz ausloest."})
 
 		local function restorePhaseCollision()
 			for part, orig in pairs(Env.PhaseOriginalCollide) do
@@ -10002,6 +10525,41 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 			Env.AntiProtections.CharacterPhase = s
 			if not s then restorePhaseCollision() end
 		end, {Gear = true, Info = "Schaltet lokal die Kollision mit anderen Spielern ab, damit dich niemand blockieren kann."})
+
+		-- 13. Anti-Void (V43.5)
+		gTrollL:Toggle("Anti-Void (Fall Recovery)", false, function(s)
+			State.AntiVoid = s
+			Env.AntiProtections.AntiVoid = s
+			Env.AntiTrollConfig.AntiVoid.Enabled = s
+			if s and Env.CachedRoot then State.SafeGroundPos = Env.CachedRoot.CFrame end
+		end, {Gear = true, Info = "Rettet den Charakter vor dem Void-Sturz auf die letzte sichere Bodenposition (serverabhaengig)."})
+
+		-- 14. Anti-Anchor (V43.5)
+		gTrollL:Toggle("Anti-Anchor (Root & Foreign Welds)", false, function(s)
+			Env.AntiProtections.AntiAnchor = s
+			Env.AntiTrollConfig.AntiAnchor.Enabled = s
+		end, {Gear = true, Info = "Loest Anchored am RootPart und entfernt fremde AlignPosition/BodyPosition/BodyGyro-Constraints."})
+
+		-- 15. Anti-VelocityPush (V43.5)
+		gTrollL:Toggle("Anti-VelocityPush (Knockback Shield)", false, function(s)
+			Env.AntiProtections.AntiVelocityPush = s
+			Env.AntiTrollConfig.AntiVelocityPush.Enabled = s
+		end, {Gear = true, Info = "Bremst mittlere Knockback-Spikes (>65 st/s) und entfernt fremde LinearVelocity/BodyVelocity/VectorForce-Mover."})
+		gTrollL:Slider("VelocityPush Threshold", 30, 140, 65, " st/s", function(v)
+			Env.AntiTrollConfig.AntiVelocityPush.PushThreshold = v
+		end)
+
+		-- 16. Anti-CharacterDestroy (V43.5)
+		gTrollL:Toggle("Anti-CharacterDestroy (Limb Guard)", false, function(s)
+			Env.AntiProtections.AntiCharacterDestroy = s
+			Env.AntiTrollConfig.AntiCharacterDestroy.Enabled = s
+		end, {Gear = false, Info = "Erkennt fremde Zerstoerung von Head/Root/Neck bei lebendem Charakter und versucht lokales Rig-Recovery."})
+
+		-- 17. Anti-JumpForce (V43.5)
+		gTrollL:Toggle("Anti-JumpForce (Jump Nerf Shield)", false, function(s)
+			Env.AntiProtections.AntiJumpForce = s
+			Env.AntiTrollConfig.AntiJumpForce.Enabled = s
+		end, {Gear = true, Info = "Blockiert feindliche JumpPower=0/JumpHeight=0-Nerfs, haelt Jumping aktiv und schuetzt SyncDynamicDefault."})
 
 		-- 8. Anti-Blind / Anti-Blur
 		gTrollR:Toggle("Anti-Blind / Anti-Blur", false, function(s)
@@ -10096,6 +10654,36 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 			Env.AntiProtections.AntiChatSpam = s
 			setChatSpamFilter(s)
 		end, {Gear = false, Info = "Blendet automatisch Nachrichten von Spammern (>3/4s oder Duplikate) aus."})
+
+		-- 18. Anti-ForceField Intel (V43.5)
+		gTrollR:Toggle("Anti-ForceField (Intel Detector)", false, function(s)
+			Env.AntiProtections.AntiForceField = s
+			Env.AntiTrollConfig.AntiForceField.Enabled = s
+			if not s then table.clear(Env.ForceFieldEntities) end
+		end, {Gear = false, Info = "Erkennt Gegner mit aktivem ForceField oder GodMode (MaxHealth=inf) und meldet sie."})
+
+		-- 19. Anti-ScreenShake (V43.5)
+		gTrollR:Toggle("Anti-ScreenShake (Camera Stabilizer)", false, function(s)
+			Env.AntiProtections.AntiScreenShake = s
+			Env.AntiTrollConfig.AntiScreenShake.Enabled = s
+		end, {Gear = true, Info = "Neutralisiert fremdes Humanoid.CameraOffset-Wackeln und erzwungene Kamera-Roll-Rotation."})
+
+		-- 20. Anti-ChatMute (V43.5)
+		gTrollR:Toggle("Anti-ChatMute (Chat UI Guard)", false, function(s)
+			Env.AntiProtections.AntiChatMute = s
+			Env.AntiTrollConfig.AntiChatMute.Enabled = s
+		end, {Gear = false, Info = "Stellt CoreGui Chat und TextChatService InputBar wieder her, falls ein Script lokal stummschaltet."})
+
+		-- 21. Anti-CursorLock (V43.5)
+		gTrollR:Toggle("Anti-CursorLock (Mouse Unlocker)", false, function(s)
+			Env.AntiProtections.AntiCursorLock = s
+			Env.AntiTrollConfig.AntiCursorLock.Enabled = s
+		end, {Gear = true, Info = "Befreit den Mauszeiger, falls ein Script MouseBehavior=LockCenter oder unsichtbaren Cursor erzwingt."})
+
+		-- 22. Fix Blink (V43.5)
+		gTrollR:Toggle("Fix Blink (Anti-Strobe Guard)", false, function(s)
+			State.FixBlink = s
+		end, {Gear = false, Info = "Daempft extreme ExposureCompensation-Strobes und fremdes Charakter-Flackern."})
 
 		gTrollR:FullButton("Reset Muted Spammers List (30s Cooldown)", function()
 			local now = os.clock()
@@ -10286,6 +10874,103 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 					Env.LastSafeHealth = effHealth
 				end
 			end
+
+			-- 7. Anti-Void (V43.5: rescues character before FallenPartsDestroyHeight)
+			if (State.AntiVoid or ap.AntiVoid or (atc.AntiVoid and atc.AntiVoid.Enabled)) and effCF then
+				local voidOff = (atc.AntiVoid and atc.AntiVoid.VoidOffset) or 25
+				local destroyY = (simMode and type(sim.destroyY) == "number") and sim.destroyY or workspace.FallenPartsDestroyHeight
+				local floorMat = (simMode and sim.floorMaterial) or (hum and hum.FloorMaterial)
+				if not Env.AntiTrollSelfActive.AntiVoid() then
+					if effPos.Y <= (destroyY + voidOff) then
+						local mode = (atc.AntiVoid and atc.AntiVoid.Mode) or "Notify+Recover"
+						local action = "Detected only"
+						local safeCF = State.SafeGroundPos or Env.LastSafeCFrame
+						if (mode == "Recover only" or mode == "Notify+Recover") and not (simMode and sim.suppressRecover) and root and safeCF then
+							local rescueCF = safeCF + Vector3.new(0, 4, 0)
+							root.AssemblyLinearVelocity = Vector3.zero
+							root.AssemblyAngularVelocity = Vector3.zero
+							root.CFrame = rescueCF
+							Env.MarkUserTeleport(rescueCF)
+							action = "Mitigated (teleported to SafeGroundPos)"
+						end
+						Env.ReportDetection("AntiVoid", {
+							Method = "Void fall boundary breach",
+							Attacker = "Environment / Push",
+							Trigger = string.format("Y=%.1f <= %.1f", effPos.Y, destroyY + voidOff),
+							Affected = "HumanoidRootPart",
+							Action = action,
+							Severity = "High",
+						})
+					elseif floorMat and floorMat ~= Enum.Material.Air and effPos.Y > (destroyY + voidOff + 10) then
+						State.SafeGroundPos = effCF
+					end
+				end
+			end
+
+			-- 8. Anti-VelocityPush (V43.5: mid-level knockback / foreign mover shield)
+			if (ap.AntiVelocityPush or (atc.AntiVelocityPush and atc.AntiVelocityPush.Enabled)) and effCF and not Env.AntiTrollSelfActive.AntiVelocityPush() then
+				local cfg = atc.AntiVelocityPush
+				local pTh = (cfg and cfg.PushThreshold) or 65
+				local fTh = (atc.AntiFling and atc.AntiFling.VelocityThreshold) or 140
+				local rawVel = (simMode and typeof(sim.rootVelocity) == "Vector3") and sim.rootVelocity or (root and root.AssemblyLinearVelocity or Vector3.zero)
+				local horizSpeed = Vector3.new(rawVel.X, 0, rawVel.Z).Magnitude
+				local foreignMovers = 0
+				if not simMode and root then
+					for _, child in ipairs(root:GetChildren()) do
+						if (child:IsA("LinearVelocity") or child:IsA("BodyVelocity") or child:IsA("VectorForce") or child:IsA("BodyForce")) and child.Name:sub(1, 7) ~= "GamePro" then
+							foreignMovers += 1
+							local mode = (cfg and cfg.Mode) or "Notify+Recover"
+							if mode == "Recover only" or mode == "Notify+Recover" then pcall(function() child:Destroy() end) end
+						end
+					end
+				end
+				if (horizSpeed > pTh and horizSpeed <= fTh) or foreignMovers > 0 then
+					local mode = (cfg and cfg.Mode) or "Notify+Recover"
+					local action = "Detected only"
+					if (mode == "Recover only" or mode == "Notify+Recover") and not (simMode and sim.suppressRecover) and root then
+						root.AssemblyLinearVelocity = Vector3.new(0, math.min(rawVel.Y, 15), 0)
+						action = foreignMovers > 0 and ("Mitigated (removed " .. foreignMovers .. " foreign mover(s) + damped)") or "Mitigated (damped horizontal knockback)"
+					end
+					Env.ReportDetection("AntiVelocityPush", {
+						Method = foreignMovers > 0 and "Foreign velocity mover" or "Horizontal velocity push",
+						Attacker = (simMode and sim.attackerName) or "Unknown",
+						Trigger = string.format("HorizVel %.1f (thresh: %d) | Movers: %d", horizSpeed, pTh, foreignMovers),
+						Affected = "HumanoidRootPart",
+						Action = action,
+						Severity = "Medium",
+					})
+				end
+			end
+
+			-- 9. Anti-JumpForce (V43.5: protects JumpPower/JumpHeight & Jumping state)
+			local effJP = (simMode and type(sim.jumpPower) == "number") and sim.jumpPower or (hum and hum.JumpPower or nil)
+			if (ap.AntiJumpForce or (atc.AntiJumpForce and atc.AntiJumpForce.Enabled)) and effJP ~= nil and not Env.AntiTrollSelfActive.AntiJumpForce() then
+				local useJP = (simMode and sim.useJumpPower ~= false) or (hum and hum.UseJumpPower)
+				local jumpDisabled = (not simMode) and hum and (not hum:GetStateEnabled(Enum.HumanoidStateType.Jumping))
+				local lowJP = useJP and effJP < 20
+				local lowJH = (not simMode) and hum and (not hum.UseJumpPower) and hum.JumpHeight < 2
+				if lowJP or lowJH or jumpDisabled then
+					local mode = (atc.AntiJumpForce and atc.AntiJumpForce.Mode) or "Notify+Recover"
+					local action = "Detected only"
+					if (mode == "Recover only" or mode == "Notify+Recover") and not (simMode and sim.suppressRecover) and hum then
+						pcall(function() hum:SetStateEnabled(Enum.HumanoidStateType.Jumping, true) end)
+						if hum.UseJumpPower then
+							hum.JumpPower = Env.GetDefaultJumpPower()
+						else
+							hum.JumpHeight = (Env.OriginalHumanoid and Env.OriginalHumanoid.JumpHeight) or 7.2
+						end
+						action = "Mitigated (restored jump capability)"
+					end
+					Env.ReportDetection("AntiJumpForce", {
+						Method = jumpDisabled and "Disabled Jumping state" or "Forced low JumpPower/JumpHeight",
+						Attacker = "Unknown",
+						Trigger = string.format("JumpPower=%.1f", effJP),
+						Affected = "Humanoid",
+						Action = action,
+						Severity = "Medium",
+					})
+				end
+			end
 			if simMode then return end
 
 			-- 4. Anti-Sit Loop
@@ -10352,7 +11037,120 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 				end
 			end
 
-			-- Slower 0.25s pass for Character Phase & Anti-Blind/Blur
+			-- 10. Anti-Anchor (V43.5: root unanchor + foreign anchoring constraints)
+			if (ap.AntiAnchor or (atc.AntiAnchor and atc.AntiAnchor.Enabled)) and root and not Env.AntiTrollSelfActive.AntiAnchor() then
+				local mode = (atc.AntiAnchor and atc.AntiAnchor.Mode) or "Notify+Recover"
+				local recover = (mode == "Recover only" or mode == "Notify+Recover")
+				local hits = 0
+				if root.Anchored then
+					hits += 1
+					if recover then root.Anchored = false end
+				end
+				for _, child in ipairs(root:GetChildren()) do
+					if (child:IsA("AlignPosition") or child:IsA("BodyPosition") or child:IsA("BodyGyro")) and child.Name:sub(1, 7) ~= "GamePro" then
+						hits += 1
+						if recover then pcall(function() child:Destroy() end) end
+					end
+				end
+				if hits > 0 then
+					Env.ReportDetection("AntiAnchor", {
+						Method = "Root anchor / foreign hold constraint",
+						Attacker = "Unknown",
+						Trigger = hits .. " anchor/hold lock(s)",
+						Affected = "HumanoidRootPart",
+						Action = recover and "Mitigated (unanchored + cleared constraints)" or "Detected only",
+						Severity = "High",
+					})
+				end
+			end
+
+			-- 11. Anti-CharacterDestroy (V43.5: detects limb/head/neck deletion while alive)
+			if (ap.AntiCharacterDestroy or (atc.AntiCharacterDestroy and atc.AntiCharacterDestroy.Enabled)) and char and hum and hum.Health > 0 and not Env.AntiTrollSelfActive.AntiCharacterDestroy() then
+				local missingHead = (char:FindFirstChild("Head") == nil)
+				local missingRoot = (char:FindFirstChild("HumanoidRootPart") == nil)
+				if missingHead or missingRoot then
+					local mode = (atc.AntiCharacterDestroy and atc.AntiCharacterDestroy.Mode) or "Notify+Recover"
+					local action = "Detected only"
+					if mode == "Recover only" or mode == "Notify+Recover" then
+						if Env.LastSafeCFrame then State.LastDeathCFrame = Env.LastSafeCFrame end
+						pcall(function() hum:BuildRigFromAttachments() end)
+						action = "Mitigated (attempted rig rebuild + saved LastDeathCFrame)"
+					end
+					Env.ReportDetection("AntiCharacterDestroy", {
+						Method = "Critical character part removed while alive",
+						Attacker = "Unknown",
+						Trigger = missingRoot and "HumanoidRootPart missing" or "Head missing",
+						Affected = "Character",
+						Action = action,
+						Severity = "High",
+					})
+				end
+			end
+
+			-- 12. Anti-ScreenShake (V43.5: clears foreign CameraOffset & abnormal camera Z-roll)
+			if (ap.AntiScreenShake or (atc.AntiScreenShake and atc.AntiScreenShake.Enabled)) and hum and camera and not Env.AntiTrollSelfActive.AntiScreenShake() then
+				local mode = (atc.AntiScreenShake and atc.AntiScreenShake.Mode) or "Notify+Recover"
+				local recover = (mode == "Recover only" or mode == "Notify+Recover")
+				local offMag = hum.CameraOffset.Magnitude
+				local _, _, rollZ = camera.CFrame:ToEulerAnglesYXZ()
+				if offMag > 0.35 or math.abs(rollZ) > 0.08 then
+					if recover then
+						if offMag > 0.35 then hum.CameraOffset = Vector3.zero end
+						if math.abs(rollZ) > 0.08 then
+							local pos = camera.CFrame.Position
+							local look = camera.CFrame.LookVector
+							camera.CFrame = CFrame.lookAt(pos, pos + look, Vector3.new(0, 1, 0))
+						end
+					end
+					Env.ReportDetection("AntiScreenShake", {
+						Method = offMag > 0.35 and "Forced CameraOffset shake" or "Forced Camera Z-Roll",
+						Attacker = "Unknown",
+						Trigger = string.format("Offset=%.2f | Roll=%.2f rad", offMag, rollZ),
+						Affected = "Camera / Humanoid",
+						Action = recover and "Mitigated (stabilized camera)" or "Detected only",
+						Severity = "Low",
+					})
+				end
+			end
+
+			-- 13. Anti-CursorLock (V43.5: frees trapped mouse cursor)
+			if (ap.AntiCursorLock or (atc.AntiCursorLock and atc.AntiCursorLock.Enabled)) and not Env.AntiTrollSelfActive.AntiCursorLock() then
+				local rmb = Svc.UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+				local menuOpen = UI.mainContainer and UI.mainContainer.Visible
+				local trapped = (not rmb) and (Svc.UIS.MouseBehavior == Enum.MouseBehavior.LockCenter or Svc.UIS.MouseBehavior == Enum.MouseBehavior.LockCurrentPosition or (menuOpen and not Svc.UIS.MouseIconEnabled))
+				if trapped then
+					local mode = (atc.AntiCursorLock and atc.AntiCursorLock.Mode) or "Notify+Recover"
+					local recover = (mode == "Recover only" or mode == "Notify+Recover")
+					if recover then
+						Svc.UIS.MouseBehavior = Enum.MouseBehavior.Default
+						Svc.UIS.MouseIconEnabled = true
+					end
+					Env.ReportDetection("AntiCursorLock", {
+						Method = "Forced cursor lock / hidden icon",
+						Attacker = "Unknown",
+						Trigger = "MouseBehavior=" .. Svc.UIS.MouseBehavior.Name,
+						Affected = "UserInputService",
+						Action = recover and "Mitigated (unlocked cursor)" or "Detected only",
+						Severity = "Low",
+					})
+				end
+			end
+
+			-- 14. FixBlink (V43.5: anti-strobe / exposure & visibility stabilizer)
+			if State.FixBlink then
+				if math.abs(Svc.Lighting.ExposureCompensation) > 1.5 then
+					Svc.Lighting.ExposureCompensation = 0
+				end
+				if char then
+					for _, p in ipairs(Env.CachedParts) do
+						if p and p.Parent and p.Name ~= "HumanoidRootPart" and p.LocalTransparencyModifier > 0.85 and not p:FindFirstAncestorOfClass("Accessory") then
+							p.LocalTransparencyModifier = 0
+						end
+					end
+				end
+			end
+
+			-- Slower 0.25s pass for Character Phase, Anti-Blind/Blur, Anti-ForceField Intel & Anti-ChatMute
 			trollSlowClock += dt
 			if trollSlowClock >= 0.25 then
 				trollSlowClock = 0
@@ -10418,6 +11216,58 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 						end
 					end
 				end
+
+				-- 15. Anti-ForceField Intel (V43.5)
+				if (ap.AntiForceField or (atc.AntiForceField and atc.AntiForceField.Enabled)) then
+					for _, plr in ipairs(Svc.Players:GetPlayers()) do
+						if plr ~= player and plr.Character then
+							local hasFF = Env.HasForceField(plr.Character)
+							if hasFF and not Env.ForceFieldEntities[plr.UserId] then
+								Env.ForceFieldEntities[plr.UserId] = true
+								Env.ReportDetection("AntiForceField", {
+									Method = "Enemy ForceField / Infinite MaxHealth",
+									Attacker = plr.DisplayName,
+									Trigger = "Target invulnerable",
+									Affected = plr.DisplayName,
+									Action = "Intel flagged (Env.ForceFieldEntities)",
+									Severity = "Low",
+								})
+							elseif not hasFF and Env.ForceFieldEntities[plr.UserId] then
+								Env.ForceFieldEntities[plr.UserId] = nil
+							end
+						end
+					end
+				end
+
+				-- 16. Anti-ChatMute (V43.5: restores CoreGui Chat & TextChatService InputBar)
+				if (ap.AntiChatMute or (atc.AntiChatMute and atc.AntiChatMute.Enabled)) then
+					local mode = (atc.AntiChatMute and atc.AntiChatMute.Mode) or "Notify+Recover"
+					local recover = (mode == "Recover only" or mode == "Notify+Recover")
+					local muted = false
+					local sg = game:GetService("StarterGui")
+					local okCG, chatOn = pcall(function() return sg:GetCoreGuiEnabled(Enum.CoreGuiType.Chat) end)
+					if okCG and chatOn == false then
+						muted = true
+						if recover then pcall(function() sg:SetCoreGuiEnabled(Enum.CoreGuiType.Chat, true) end) end
+					end
+					local okTCS, tcs = pcall(function() return game:GetService("TextChatService") end)
+					if okTCS and tcs then
+						local winCfg = tcs:FindFirstChildOfClass("ChatWindowConfiguration")
+						local inpCfg = tcs:FindFirstChildOfClass("ChatInputBarConfiguration")
+						if winCfg and not winCfg.Enabled then muted = true if recover then pcall(function() winCfg.Enabled = true end) end end
+						if inpCfg and not inpCfg.Enabled then muted = true if recover then pcall(function() inpCfg.Enabled = true end) end end
+					end
+					if muted then
+						Env.ReportDetection("AntiChatMute", {
+							Method = "External Chat CoreGui / InputBar disabled",
+							Attacker = "Unknown",
+							Trigger = "Chat UI disabled",
+							Affected = "Chat UI",
+							Action = recover and "Mitigated (re-enabled chat UI)" or "Detected only",
+							Severity = "Low",
+						})
+					end
+				end
 			end
 		end
 		TrackConn(Svc.Run.Heartbeat:Connect(function(dt) Env.RunAntiTrollTick(dt) end))
@@ -10426,6 +11276,8 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 			restorePhaseCollision()
 			restoreBlindEffects()
 			restoreHumanoidStates()
+			if Env.CachedHum and Env.CachedHum.Parent then pcall(function() Env.CachedHum:SetStateEnabled(Enum.HumanoidStateType.Jumping, true) end) end
+			table.clear(Env.ForceFieldEntities)
 			if animTrollConn then animTrollConn:Disconnect() animTrollConn = nil end
 			if Env.AntiProtections.AntiChatSpam then setChatSpamFilter(false) end
 			if Env.AntiProtections.AntiPromptSpam then Svc.Prompt.Enabled = origPromptEnabled end
@@ -10440,7 +11292,7 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 
 end
 
--- GamePro v43.3 Modular (SSOT) // features/extras/v37_v38.lua (V37 Kill-Feed/Macro Recorder & V38 Suite)
+-- GamePro v43.5 Modular (SSOT) // features/extras/v37_v38.lua (V37 Kill-Feed/Macro Recorder & V38 Suite)
 __BUNDLE_MODULES["features/extras/v37_v38"] = function(GP)
 	local Svc, player, mouse, Env, Colors, State, UI, TrackConn = GP.Svc, GP.player, GP.mouse, GP.Env, GP.Colors, GP.State, GP.UI, GP.TrackConn
 	local corner, stroke, tween, GetAllEntities, Notify, CreateCategory = GP.corner, GP.stroke, GP.tween, GP.GetAllEntities, GP.Notify, GP.CreateCategory
@@ -10726,7 +11578,7 @@ __BUNDLE_MODULES["features/extras/v37_v38"] = function(GP)
 		local SubVehV38 = Env.UIHandles.SubVehMods or CreateCategory("V", "Vehicle"):AddSubTab("V", "Mods")
 		local SubDiagV38 = Env.UIHandles.SubDiag or CreateCategory("S", "Tools"):AddSubTab("I", "Diagnostics")
 		local gMob = SubVehV38:AddGroupbox("Left", "V", "Vehicle-Fly, Anti-Ragdoll & Anti-Blind")
-		gMob:Toggle("Vehicle-Fly [WASD / Space / Ctrl]", false, function(s) State.VehicleFly = s Env.LastUserMoveModTime = os.clock() if Env.CachedRoot then Env.LastSafeCFrame = Env.CachedRoot.CFrame end end, {Gear = true})
+		gMob:Toggle("Vehicle-Fly [WASD / Space / Ctrl]", false, function(s) State.VehicleFly = s Env.LastUserMoveModTime = os.clock() if Env.CachedRoot then Env.LastSafeCFrame = Env.CachedRoot.CFrame end end, {Gear = true, Risky = true})
 		gMob:Slider("Vehicle-Fly Speed", 20, 250, 80, "", function(v) State.VehicleFlySpeed = v end)
 		gMob:Toggle("Anti-Ragdoll (Prevent FallingDown)", false, function(s) Env.AntiProtections.AntiRagdoll = s end, {Gear = false})
 		gMob:Toggle("Anti-Blind / Flash Recovery", false, function(s)
@@ -11008,7 +11860,7 @@ __BUNDLE_MODULES["features/extras/v37_v38"] = function(GP)
 
 end
 
--- GamePro v43.3 Modular (SSOT) // features/extras/v39_v40.lua (V39 Suite & V40 Anti-Troll Config / Detections Browser)
+-- GamePro v43.5 Modular (SSOT) // features/extras/v39_v40.lua (V39 Suite & V40 Anti-Troll Config / Detections Browser)
 __BUNDLE_MODULES["features/extras/v39_v40"] = function(GP)
 	local Svc, player, Layout, Env, Colors, State, UI, Runtime = GP.Svc, GP.player, GP.Layout, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime
 	local TrackConn, corner, stroke, refreshCharCache, GetAllEntities, Notify, ApplyAccent, CreateCategory = GP.TrackConn, GP.corner, GP.stroke, GP.refreshCharCache, GP.GetAllEntities, GP.Notify, GP.ApplyAccent, GP.CreateCategory
@@ -12056,7 +12908,7 @@ __BUNDLE_MODULES["features/extras/v39_v40"] = function(GP)
 
 end
 
--- GamePro v43.3 Modular (SSOT) // features/extras/v41_v42.lua (V41 Backtrack/SilentAim/Bezier/EnemyCone & V42 Combat/ESP/Safety Wave)
+-- GamePro v43.5 Modular (SSOT) // features/extras/v41_v42.lua (V41 Backtrack/SilentAim/Bezier/EnemyCone & V42 Combat/ESP/Safety Wave)
 __BUNDLE_MODULES["features/extras/v41_v42"] = function(GP)
 	local Svc, player, mouse, Env, Colors, State, UI, Runtime = GP.Svc, GP.player, GP.mouse, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime
 	local TrackConn, corner, stroke, Notify, CreateCategory = GP.TrackConn, GP.corner, GP.stroke, GP.Notify, GP.CreateCategory
@@ -12795,7 +13647,7 @@ __BUNDLE_MODULES["features/extras/v41_v42"] = function(GP)
 	end
 end
 
--- GamePro v43.3 Modular (SSOT) // features/runtime_loop.lua (Category Filter, Bullet Tracers, State.Set, RenderStepped, Input, Drag & Autoload)
+-- GamePro v43.5 Modular (SSOT) // features/runtime_loop.lua (Category Filter, Bullet Tracers, State.Set, RenderStepped, Input, Drag & Autoload)
 __BUNDLE_MODULES["features/runtime_loop"] = function(GP)
 	local Svc, player, mouse, Env, Brand, Colors, State, UI = GP.Svc, GP.player, GP.mouse, GP.Env, GP.Brand, GP.Colors, GP.State, GP.UI
 	local Runtime, TrackConn, DragController, tween, isPartOfMyChar, cleanupFlyConstraints, SetFakeLag, GetAllEntities = GP.Runtime, GP.TrackConn, GP.DragController, GP.tween, GP.isPartOfMyChar, GP.cleanupFlyConstraints, GP.SetFakeLag, GP.GetAllEntities
@@ -12914,11 +13766,16 @@ __BUNDLE_MODULES["features/runtime_loop"] = function(GP)
 			local original=State[key] if original==nil or type(value)~=type(original) then return false end
 			if type(value)=="number" and not Runtime.Finite(value) then return false end
 			if typeof(original)=="Color3" and typeof(value)~="Color3" then return false end
-			local bounds={AimFOV={0,1000},SilentFOV={0,1000},TriggerFOV={0,1000},RadarWidth={80,600},RadarHeight={80,600},RadarTransparency={0,100},BlurSize={0,56},CrosshairSize={1,100},WalkSpeed={0,300},JumpPower={0,300}}
+			if State.SafeMode and Env.SafeModeRiskyKeys and Env.SafeModeRiskyKeys[key] and value == true then
+				return false
+			end
+			local bounds={AimFOV={0,1000},SilentFOV={0,1000},TriggerFOV={0,1000},RadarWidth={80,600},RadarHeight={80,600},RadarTransparency={0,100},BlurSize={0,56},CrosshairSize={1,100},WalkSpeed={0,300},JumpPower={0,300},SpeedMultiplier={0.5,5.0}}
 			if bounds[key] then value=math.clamp(value,bounds[key][1],bounds[key][2]) end
+			if State.SafeMode and key == "WalkSpeed" then value = math.min(value, 32) end
+			if State.SafeMode and key == "JumpPower" then value = math.min(value, 75) end
 			State[key]=value
 			if key=="ESPShowLocal" or key=="ESPTeamColors" or key=="AimAssist" or key=="AimFilterFriends" or key=="SilentAim" or key=="SilentFilterFriends" or key=="Triggerbot" or key=="TriggerFilterFriends" or key=="TargetHUD" then Env.EntityCacheDirty=true end
-			if key=="WalkSpeed" then local defWS=Env.GetDefaultWalkSpeed() if math.abs(value-defWS)<0.1 then State.WalkSpeed=defWS Env.WalkSpeedTouched=false else Env.WalkSpeedTouched=true end Env.LastUserMoveModTime=os.clock() elseif key=="JumpPower" then local defJP=Env.GetDefaultJumpPower() if math.abs(value-defJP)<0.1 then State.JumpPower=defJP Env.JumpPowerTouched=false else Env.JumpPowerTouched=true end Env.LastUserMoveModTime=os.clock() elseif key=="Fly" or key=="FastRun" or key=="VehicleFly" or key=="FlingActive" then Env.LastUserMoveModTime=os.clock() elseif key=="ClickTP" or key=="Freecam" then Env.MarkUserTeleport() elseif key=="GodMode" then Env.LastUserKillProtectTime=os.clock() if Env.CachedHum then Env.LastSafeHealth=Env.CachedHum.Health end elseif key=="FakeLag" then SetFakeLag(value) end
+			if key=="WalkSpeed" then local defWS=Env.GetDefaultWalkSpeed() if math.abs(value-defWS)<0.1 then State.WalkSpeed=defWS Env.WalkSpeedTouched=false else Env.WalkSpeedTouched=true end Env.LastUserMoveModTime=os.clock() elseif key=="JumpPower" then local defJP=Env.GetDefaultJumpPower() if math.abs(value-defJP)<0.1 then State.JumpPower=defJP Env.JumpPowerTouched=false else Env.JumpPowerTouched=true end Env.LastUserMoveModTime=os.clock() elseif key=="Fly" or key=="FastRun" or key=="VehicleFly" or key=="FlingActive" or key=="WallClimb" then Env.LastUserMoveModTime=os.clock() elseif key=="SpeedMultiplierEnabled" or key=="SpeedMultiplier" then Env.ApplySpeedMultiplier() elseif key=="SafeMode" then Env.EnforceSafeMode(value) elseif key=="ClickTP" or key=="Freecam" then Env.MarkUserTeleport() elseif key=="GodMode" then Env.LastUserKillProtectTime=os.clock() if Env.CachedHum then Env.LastSafeHealth=Env.CachedHum.Health end elseif key=="FakeLag" then SetFakeLag(value) end
 			if Env.ESPPatch then Env.ESPPatch(key,value) end
 			Runtime.MarkUIDirty() return true
 		end
@@ -12962,6 +13819,11 @@ __BUNDLE_MODULES["features/runtime_loop"] = function(GP)
 
 	local lastTriggerShot = 0
 	local lastRapidFireTick = 0
+	local lastKillAuraTick = 0
+	local lastAntiCooldownTick = 0
+	local lastInstantRespawnTick = 0
+	local wallClimbRayParams = RaycastParams.new()
+	wallClimbRayParams.FilterType = Enum.RaycastFilterType.Exclude
 	local orbitAngle = 0
 	local fpsCount, lastFpsTick = 0, os.clock()
 	local lastWeaponScaleUpdate = 0
@@ -13010,7 +13872,7 @@ __BUNDLE_MODULES["features/runtime_loop"] = function(GP)
 		end
 
 		-- Einmalig pro Frame die gecachte Entity-Liste holen
-		local needEntities=State.HitboxExpander or State.ESPOffScreen or State.ShowRadar or State.AimAssist or State.TargetHUD or State.SilentAim or State.Triggerbot or State.BacktrackEnabled or State.EnemyFOVCone
+		local needEntities=State.HitboxExpander or State.ESPOffScreen or State.ShowRadar or State.AimAssist or State.TargetHUD or State.SilentAim or State.Triggerbot or State.BacktrackEnabled or State.EnemyFOVCone or State.KillAura
 		local entities=needEntities and GetAllEntities(false) or Env.EmptyEntities
 		updateHitboxes(entities)
 		if State.WeaponSizeMod and os.clock() - lastWeaponScaleUpdate >= 0.25 then
@@ -13266,10 +14128,98 @@ __BUNDLE_MODULES["features/runtime_loop"] = function(GP)
 			Env.CachedRoot.CFrame = Env.CachedRoot.CFrame * CFrame.Angles(0, math.rad(State.SpinSpeed), 0)
 		end
 
-		if Env.WalkSpeedTouched then Env.CachedHum.WalkSpeed = State.WalkSpeed end
+		-- V43.4: Speed Multiplier / WalkSpeed & JumpPower enforcement
+		if Env.IsSpeedMultiplierActive() then
+			local tgtWS = Env.GetDefaultWalkSpeed() * State.SpeedMultiplier
+			if State.SafeMode then tgtWS = math.min(tgtWS, 32) end
+			State.WalkSpeed = math.clamp(tgtWS, 1, 500)
+			Env.WalkSpeedTouched = true
+		end
+		if Env.WalkSpeedTouched then Env.CachedHum.WalkSpeed = State.SafeMode and math.min(State.WalkSpeed, 32) or State.WalkSpeed end
 		if Env.JumpPowerTouched then
 			Env.CachedHum.UseJumpPower = true
-			if not State.VehLockInside then Env.CachedHum.JumpPower = State.JumpPower end
+			if not State.VehLockInside then Env.CachedHum.JumpPower = State.SafeMode and math.min(State.JumpPower, 75) or State.JumpPower end
+		end
+
+		-- V43.4: Anti-Flinch (keep disruptive Humanoid states blocked)
+		if State.AntiFlinch then
+			if Env.CachedHum.PlatformStand and not State.Fly then Env.CachedHum.PlatformStand = false end
+			local st = Env.CachedHum:GetState()
+			if st == Enum.HumanoidStateType.FallingDown or st == Enum.HumanoidStateType.Ragdoll or st == Enum.HumanoidStateType.Physics then
+				Env.CachedHum:ChangeState(Enum.HumanoidStateType.Running)
+			end
+		end
+
+		-- V43.4: Anti-Cooldown (Tool.Enabled = true loop)
+		if State.AntiCooldown and not State.SafeMode and (os.clock() - lastAntiCooldownTick) >= 0.05 then
+			lastAntiCooldownTick = os.clock()
+			local tool = Env.CachedChar and Env.CachedChar:FindFirstChildOfClass("Tool")
+			if tool then pcall(function() tool.Enabled = true end) end
+		end
+
+		-- V43.4: Auto Instant Respawn (client-side, debounced 2s)
+		if State.InstantRespawn and not State.SafeMode and Env.CachedHum.Health <= 0 and (os.clock() - lastInstantRespawnTick) >= 2.0 then
+			lastInstantRespawnTick = os.clock()
+			Env.TriggerInstantRespawn()
+		end
+
+		-- V43.4: Wall Climb (forward raycast + smooth climb velocity)
+		if State.WallClimb and not State.Fly and Svc.UIS:IsKeyDown(Enum.KeyCode.W) then
+			wallClimbRayParams.FilterDescendantsInstances = Env.CachedChar and {Env.CachedChar} or {}
+			local hit = workspace:Raycast(Env.CachedRoot.Position, Env.CachedRoot.CFrame.LookVector * 3.2, wallClimbRayParams)
+			if hit and hit.Instance and hit.Instance.CanCollide and math.abs(hit.Normal.Y) < 0.45 then
+				local cv = Env.CachedRoot.AssemblyLinearVelocity
+				Env.CachedRoot.AssemblyLinearVelocity = Vector3.new(cv.X * 0.4, State.WallClimbSpeed or 28, cv.Z * 0.4)
+				Env.LastUserMoveModTime = os.clock()
+			end
+		end
+
+		-- V43.4: Kill Aura (Multi-Target Auto-Attack)
+		if State.KillAura and not State.SafeMode and (os.clock() - lastKillAuraTick) >= math.max(0.05, State.KillAuraCooldown or 0.15) then
+			local tool = Env.CachedChar and Env.CachedChar:FindFirstChildOfClass("Tool")
+			if tool then
+				local myPos = Env.CachedRoot.Position
+				local maxRange = State.KillAuraRange or 18
+				local targets = {}
+				for _, t in ipairs(entities) do
+					if t.Char and t.Char ~= Env.CachedChar then
+						local thum = t.Char:FindFirstChildOfClass("Humanoid")
+						local thrp = t.Char:FindFirstChild("HumanoidRootPart")
+						local thead = t.Char:FindFirstChild("Head")
+						if thum and thrp and thum.Health > 0 and PassesCombatFilters(t, thum, thrp, thead, false) then
+							if not (State.KillAuraSkipForceField and Env.HasForceField(t.Char)) then
+								local d = (thrp.Position - myPos).Magnitude
+								if d <= maxRange then
+									table.insert(targets, {Root = thrp, Dist = d})
+								end
+							end
+						end
+					end
+				end
+				if #targets > 0 then
+					lastKillAuraTick = os.clock()
+					table.sort(targets, function(a, b) return a.Dist < b.Dist end)
+					if State.KillAuraFaceTarget then
+						local p = targets[1].Root.Position
+						local flat = Vector3.new(p.X, myPos.Y, p.Z)
+						if (flat - myPos).Magnitude > 0.1 then
+							Env.CachedRoot.CFrame = CFrame.lookAt(myPos, flat)
+						end
+					end
+					pcall(function() tool:Activate() end)
+					local handle = tool:FindFirstChild("Handle")
+					if handle and handle:IsA("BasePart") and type(firetouchinterest) == "function" then
+						local maxT = math.min(#targets, State.KillAuraMaxTargets or 3)
+						for idx = 1, maxT do
+							local tr = targets[idx].Root
+							pcall(function()
+								firetouchinterest(handle, tr, 0)
+								firetouchinterest(handle, tr, 1)
+							end)
+						end
+					end
+				end
+			end
 		end
 
 		if State.AutoBhop and Svc.UIS:IsKeyDown(Enum.KeyCode.Space) and Env.CachedHum.FloorMaterial ~= Enum.Material.Air then
@@ -13318,13 +14268,18 @@ __BUNDLE_MODULES["features/runtime_loop"] = function(GP)
 	end))
 
 	TrackConn(Svc.UIS.InputBegan:Connect(function(inp, gp)
-		if gp or Svc.UIS:GetFocusedTextBox() then return end
+		if Svc.UIS:GetFocusedTextBox() then return end
+		if (inp.KeyCode == Brand.DisarmKey or inp.KeyCode == Brand.DisarmAltKey) and not (Env.BindingExtraBtn or Env.BindingToggleObj) then
+			Env.DisarmAllFeatures()
+			return
+		end
+		if gp then return end
 
 		if (Env.BindingExtraBtn or Env.BindingToggleObj) and inp.UserInputType==Enum.UserInputType.Keyboard and inp.KeyCode==Enum.KeyCode.Unknown then
 			Notify("Keybind","Unsupported key: choose another key.","Warn") return
 		end
 		if (Env.BindingExtraBtn or Env.BindingToggleObj) and inp.UserInputType == Enum.UserInputType.Keyboard
-			and (inp.KeyCode == Brand.ToggleKey or inp.KeyCode == Enum.KeyCode.RightShift or inp.KeyCode == Brand.StreamproofKey or inp.KeyCode == Brand.PanicKey or inp.KeyCode == Enum.KeyCode.Home) then
+			and (inp.KeyCode == Brand.ToggleKey or inp.KeyCode == Enum.KeyCode.RightShift or inp.KeyCode == Brand.StreamproofKey or inp.KeyCode == Brand.DisarmKey or inp.KeyCode == Brand.DisarmAltKey or inp.KeyCode == Brand.PanicKey or inp.KeyCode == Enum.KeyCode.Home) then
 			Notify("Keybind", "Reserved key: choose another key.", "Warn")
 			return
 		end
@@ -13472,10 +14427,10 @@ local function loadModule(pathParts)
 	local cur = script.Parent
 	for _, part in ipairs(pathParts) do
 		cur = cur:WaitForChild(part, 10)
-		assert(cur, "[GamePro v43.3] Missing ModuleScript: " .. modKey)
+		assert(cur, "[GamePro v43.5] Missing ModuleScript: " .. modKey)
 	end
 	local initFn = require(cur)
-	assert(type(initFn) == "function", "[GamePro v43.3] Module must return function(GP): " .. modKey)
+	assert(type(initFn) == "function", "[GamePro v43.5] Module must return function(GP): " .. modKey)
 	return initFn(GP)
 end
 
@@ -13510,7 +14465,7 @@ loadModule({"features", "runtime_loop"})
 --[==[
 OPTIONAL SERVER SCRIPT (copy into ServerScriptService as a Script):
 
--- GamePro v43.3 Optional ServerScript
+-- GamePro v43.5 Optional ServerScript
 -- Installation: In ServerScriptService als Script einfuegen und ALLOWED_USERS konfigurieren.
 
 2. Erstelle ein Script in ServerScriptService und fuege den Code dort ein.
