@@ -121,7 +121,7 @@ local Env = {
 	Diagnostics = {}, ToastCards = {},
 	ProfilerStats = {}, DevLogs = {}, ErrorToastLast = {},
 	ErrorToastsEnabled = true, DoNotDisturb = false, AutoSaveOnPanic = true, ShowStatusBadges = true,
-	PrunedConnectionsTotal = 0, LastPrunedCount = 0, ErrorSpamWindow = {}, AutoPanicTriggered = false,
+	PrunedConnectionsTotal = 0, LastPrunedCount = 0, ErrorSpamWindow = {}, ErrorSpamLastKey = {}, AutoPanicEnabled = true, AutoPanicTriggered = false,
 	SliderUndoStack = {}, SearchHistory = {}, ActiveTagFilter = "ALL", FontSizeScale = 1.0,
 	Favorites = {}, Recent = {}, RecentColors = {}, ConfigMergeMode = false, ShowInstanceCount = false, CachedInstanceCount = 0,
 	BaseTextSizes = setmetatable({}, {__mode="k"}),
@@ -546,6 +546,9 @@ local State = {
 	AntiFlinch = false, AntiCooldown = false, InstantRespawn = false
 }
 
+local Runtime = {}
+function Runtime.Finite(value) return type(value)=="number" and value==value and math.abs(value)<math.huge end
+
 -- V43.5: Single consistent check whether SpeedMultiplier is actively modifying WalkSpeed (1.0 treated as inactive)
 Env.IsSpeedMultiplierActive = function()
 	return State.SpeedMultiplierEnabled == true and math.abs((State.SpeedMultiplier or 1) - 1.0) >= 0.02
@@ -820,8 +823,7 @@ local UI = {}
 -- CurrentCamera can be replaced by Roblox or the experience at runtime.
 -- Connections are registered after TrackConn is declared.
 
-local Runtime = {}
-function Runtime.Finite(value) return type(value)=="number" and value==value and math.abs(value)<math.huge end
+-- Runtime & Runtime.Finite declared above Env helpers
 function Runtime.Round(value,decimals)
 	local multiplier=10^(decimals or 0) local scaled=value*multiplier
 	local rounded=(scaled<0 and math.ceil(scaled-0.5) or math.floor(scaled+0.5))/multiplier
@@ -863,20 +865,24 @@ function Runtime.Safe(label,fn,...)
 		warn("[GamePro] "..key..": "..errStr)
 		local nowWall = os.time()
 		local now = os.clock()
-		table.insert(Env.ErrorSpamWindow, nowWall)
+		if not Env.ErrorSpamLastKey[key] or (now - Env.ErrorSpamLastKey[key]) >= 0.5 then
+			Env.ErrorSpamLastKey[key] = now
+			table.insert(Env.ErrorSpamWindow, nowWall)
+		end
 		while #Env.ErrorSpamWindow > 0 and (nowWall - Env.ErrorSpamWindow[1]) > CONSTANTS.ERROR_SPAM_WINDOW do
 			table.remove(Env.ErrorSpamWindow, 1)
 		end
-		if #Env.ErrorSpamWindow >= CONSTANTS.ERROR_SPAM_THRESHOLD and not Env.AutoPanicTriggered then
+		if Env.AutoPanicEnabled and #Env.ErrorSpamWindow >= CONSTANTS.ERROR_SPAM_THRESHOLD and not Env.AutoPanicTriggered then
 			Env.AutoPanicTriggered = true
 			local thStr, winStr = tostring(CONSTANTS.ERROR_SPAM_THRESHOLD), tostring(CONSTANTS.ERROR_SPAM_WINDOW)
 			Runtime.Log("ERROR", "Auto-Panic triggered: " .. thStr .. "+ errors within " .. winStr .. "s!")
 			if Env.Notify then pcall(Env.Notify, "Auto-Panic", thStr .. "+ errors in " .. winStr .. "s - disabling active features.", "Alert") end
 			for _, w in pairs(Env.AllTogglesMap) do
-				if w.Get and w.Get() then pcall(w.Set, false) end
+				if w.Get and w.Set and (w.Default ~= true) and (not w.KeepOnDisarm) and w.Get() then pcall(w.Set, false) end
 			end
 			table.clear(Env.ErrorSpamWindow)
-			task.delay(10, function() Env.AutoPanicTriggered = false table.clear(Env.ErrorSpamWindow) end)
+			table.clear(Env.ErrorSpamLastKey)
+			task.delay(10, function() Env.AutoPanicTriggered = false table.clear(Env.ErrorSpamWindow) table.clear(Env.ErrorSpamLastKey) end)
 		end
 		if Env.ErrorToastsEnabled and Env.Notify then
 			if not Env.ErrorToastLast[key] or (now - Env.ErrorToastLast[key]) >= 5 then
@@ -1638,7 +1644,7 @@ local function CleanupAll()
 		{"UI and caches",function()
 			for _,key in ipairs({"menuBlur","ccShader","ghostFolder","gui"}) do if UI[key] then UI[key]:Destroy() UI[key]=nil end end
 			table.clear(Env.ESPPool) table.clear(Env.RadarPool) table.clear(Env.FriendCache) table.clear(Env.FriendPending) table.clear(Env.FriendExpires)
-			Env.EntityCache = {} table.clear(Env.ToastCards) table.clear(Env.ProfilerStats) table.clear(Env.DevLogs) table.clear(Env.Diagnostics) table.clear(Env.ErrorToastLast)
+			Env.EntityCache = {} table.clear(Env.ToastCards) table.clear(Env.ProfilerStats) table.clear(Env.DevLogs) table.clear(Env.Diagnostics) table.clear(Env.ErrorToastLast) table.clear(Env.ErrorSpamLastKey)
 			State.MacroPlaying = false State.MacroRecording = false State.KillAura = false State.WallClimb = false State.SpeedMultiplierEnabled = false State.AntiFlinch = false State.AntiCooldown = false State.InstantRespawn = false State.FixBlink = false Env.LastSafeCFrame = nil Env.LastSafeHealth = nil Env.LastKnownDefaults = {WalkSpeed = nil, JumpPower = nil} table.clear(Env.ForceFieldEntities) table.clear(Env.DetectionHistory) table.clear(Env.DetectionNotifyLast) table.clear(Env.DetectionNotifyGlobal) table.clear(Env.DetectionAttackCounts) table.clear(Env.macroFrames)
 			for _,key in ipairs({"AllTogglesMap","AllSlidersMap","AllDropdownsMap","AllColorsMap","AllExtraBindsMap","CustomKeybinds","ExtraBindsList","AccentFills","AccentTexts","AccentPills","ConfigAliases","ConfigLegacyCounts","ConfigSchema","UIHandles"}) do if type(Env[key])=="table" then table.clear(Env[key]) end end
 		end},
@@ -3922,6 +3928,7 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP)
 		end, 2)
 		CreateToggle(UI.setContent, "Do-Not-Disturb (Quiet Toasts)", false, function(s) Env.DoNotDisturb = s end, {Gear = false})
 		CreateToggle(UI.setContent, "Auto-Save on Panic", true, function(s) Env.AutoSaveOnPanic = s end, {Gear = false})
+		CreateToggle(UI.setContent, "Auto-Panic (Error Guard)", true, function(s) Env.AutoPanicEnabled = s if not s then table.clear(Env.ErrorSpamWindow) table.clear(Env.ErrorSpamLastKey) end end, {Gear = false, KeepOnDisarm = true})
 		local viewportConn
 		local function bindViewport()
 			if viewportConn then viewportConn:Disconnect() end
@@ -9185,7 +9192,8 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 				Env.DisarmAllFeatures()
 				local disarmOk = (State.Running == true) and (State.KillAura == false) and (State.WallClimb == false)
 				local sessJson = Env.ExportSessionJSON and Env.ExportSessionJSON() or nil
-				local okDec, dec = sessJson and pcall(function() return Svc.Http:JSONDecode(sessJson) end) or false, nil
+				local okDec, dec = false, nil
+				if sessJson then okDec, dec = pcall(function() return Svc.Http:JSONDecode(sessJson) end) end
 				local exportOk = okDec and type(dec) == "table" and dec.Version == "v43.5" and type(dec.State) == "table" and type(dec.DevLogs) == "table"
 				check("T10 Disarm [End/F12] & Session-Export JSON", disarmOk and exportOk)
 
@@ -9211,7 +9219,8 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 				for _, w in pairs(Env.AllTogglesMap) do if w and w.Risky == true then riskyToggle = w break end end
 				local bug1Ok = (State.FlingActive == false) and (riskyToggle ~= nil) and (riskyToggle.Set(true) == false)
 				Env.EnforceSafeMode(false)
-				check("T11 V43.5 Bug1/2 & Slider-Sync", bug2Fixed and ux1Ok and ux2Ok and bug1Ok)
+				local defOk = (type(Env.GetDefaultWalkSpeed()) == "number") and (type(Env.GetDefaultJumpPower()) == "number") and (Env.AutoPanicEnabled ~= nil)
+				check("T11 V43.5 Bug1/2, Runtime & Slider-Sync", bug2Fixed and ux1Ok and ux2Ok and bug1Ok and defOk)
 			end)
 			while #Env.DetectionHistory > snap.DetCountBefore do table.remove(Env.DetectionHistory, 1) end
 			Env.DetectionAttackCounts["AntiFling"] = snap.AtkFling
@@ -9985,41 +9994,67 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 		local hasHook = (type(hookmetamethod) == "function" or type(getrawmetatable) == "function")
 		hookStatus.Text = hasHook and "Environment: Metatable hook API detected." or "Environment: Standard Roblox LocalScript (Client-guards active; Kick/Ban hooks require executor)."
 
+		-- Pre-cache services OUTSIDE any __namecall hook (calling game:GetService inside __namecall causes infinite C-stack crash!)
+		local MarketplaceSvc = nil pcall(function() MarketplaceSvc = game:GetService("MarketplaceService") end)
+		local StarterGuiSvc = nil pcall(function() StarterGuiSvc = game:GetService("StarterGui") end)
+		local TextChatSvc = nil pcall(function() TextChatSvc = game:GetService("TextChatService") end)
+
 		local kickHookInstalled = false
+		local savedGuardNamecall = nil
+		local inGuardHook = false
 		local function installMetatableGuards()
 			if kickHookInstalled then return end
-			if type(hookmetamethod) == "function" then
-				local ok = pcall(function()
-					local oldNamecall
-					oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-						local method = getnamecallmethod and getnamecallmethod() or ""
-						local nameLow = string.lower(tostring(self and self.Name or ""))
-						local methodLow = string.lower(method)
-						if Env.AntiProtections.AntiKill and not Env.AntiTrollSelfActive.AntiKill() and (method == "FireServer" or method == "InvokeServer") then
-							if nameLow:find("kill", 1, true) or nameLow:find("damage", 1, true) or nameLow:find("slay", 1, true) or nameLow:find("explode", 1, true) then
-								Env.NotifyDetection("Anti-Kill", nil, "Blocked remote: " .. tostring(self.Name), "Alert")
-								return nil
-							end
-						end
-						if Env.AntiProtections.AntiBring and not Env.AntiTrollSelfActive.AntiBring() and (method == "FireServer" or method == "InvokeServer") then
-							if nameLow:find("bring", 1, true) or nameLow:find("summon", 1, true) or nameLow:find("tpplayer", 1, true) then
-								Env.NotifyDetection("Anti-Bring", nil, "Blocked remote: " .. tostring(self.Name), "Warn")
-								return nil
-							end
-						end
-						if Env.AntiProtections.AntiPromptSpam and self == game:GetService("MarketplaceService") and methodLow:find("prompt", 1, true) then
-							Env.NotifyDetection("Anti-PromptSpam", nil, "Blocked prompt: " .. method, "Info")
-							return nil
-						end
-						if Env.AntiProtections.AntiTeleport and not Env.AntiTrollSelfActive.AntiTeleport() and self == Svc.TP and methodLow:find("teleport", 1, true) then
-							Env.NotifyDetection("Anti-Teleport", nil, "Blocked transfer: " .. method, "Warn")
-							return nil
-						end
-						return oldNamecall(self, ...)
-					end)
-				end)
-				if ok then kickHookInstalled = true end
+			if type(hookmetamethod) ~= "function" or type(newcclosure) ~= "function" or type(getnamecallmethod) ~= "function" then
+				return
 			end
+			local ok = pcall(function()
+				local oldNamecall
+				oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+					if inGuardHook or not State.Running then
+						return oldNamecall(self, ...)
+					end
+					if type(checkcaller) == "function" and checkcaller() then
+						return oldNamecall(self, ...)
+					end
+					local ap = Env.AntiProtections
+					if not (ap.AntiKill or ap.AntiBring or ap.AntiPromptSpam or ap.AntiTeleport) then
+						return oldNamecall(self, ...)
+					end
+					if typeof(self) ~= "Instance" then
+						return oldNamecall(self, ...)
+					end
+					inGuardHook = true
+					local method = getnamecallmethod() or ""
+					local methodLow = string.lower(method)
+					local blocked = false
+					local blockFeat, blockMsg, blockSev = nil, nil, nil
+					if ap.AntiPromptSpam and MarketplaceSvc and self == MarketplaceSvc and methodLow:find("prompt", 1, true) then
+						blocked = true blockFeat = "Anti-PromptSpam" blockMsg = "Blocked prompt: " .. method blockSev = "Info"
+					elseif ap.AntiTeleport and Svc.TP and self == Svc.TP and methodLow:find("teleport", 1, true) and not Env.AntiTrollSelfActive.AntiTeleport() then
+						blocked = true blockFeat = "Anti-Teleport" blockMsg = "Blocked transfer: " .. method blockSev = "Warn"
+					elseif (method == "FireServer" or method == "InvokeServer") and (ap.AntiKill or ap.AntiBring) then
+						local okN, instName = pcall(function() return self.Name end)
+						local nameLow = okN and string.lower(tostring(instName or "")) or ""
+						if ap.AntiKill and not Env.AntiTrollSelfActive.AntiKill() and (nameLow:find("kill", 1, true) or nameLow:find("damage", 1, true) or nameLow:find("slay", 1, true) or nameLow:find("explode", 1, true)) then
+							blocked = true blockFeat = "Anti-Kill" blockMsg = "Blocked remote: " .. tostring(instName) blockSev = "Alert"
+						elseif ap.AntiBring and not Env.AntiTrollSelfActive.AntiBring() and (nameLow:find("bring", 1, true) or nameLow:find("summon", 1, true) or nameLow:find("tpplayer", 1, true)) then
+							blocked = true blockFeat = "Anti-Bring" blockMsg = "Blocked remote: " .. tostring(instName) blockSev = "Warn"
+						end
+					end
+					inGuardHook = false
+					if blocked then
+						task.defer(function()
+							if State.Running and Env.NotifyDetection then
+								pcall(Env.NotifyDetection, blockFeat, nil, blockMsg, blockSev)
+							end
+						end)
+						return nil
+					end
+					return oldNamecall(self, ...)
+				end))
+				savedGuardNamecall = oldNamecall
+			end)
+			if ok then kickHookInstalled = true end
 		end
 
 		local cleanNote = Instance.new("TextLabel", gProt.Frame)
@@ -10594,15 +10629,17 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 		end))
 
 		-- 10. Anti-Prompt-Spam
-		local origPromptEnabled = Svc.Prompt.Enabled
+		local okPE, origPromptEnabled = pcall(function() return Svc.Prompt.Enabled end)
+		if not okPE then origPromptEnabled = true end
 		gTrollR:Toggle("Anti-Prompt-Spam (No Purchase/Prompt Spam)", false, function(s)
 			Env.AntiProtections.AntiPromptSpam = s
 			if s then
 				installMetatableGuards()
-				origPromptEnabled = Svc.Prompt.Enabled
-				Svc.Prompt.Enabled = false
+				local okCur, cur = pcall(function() return Svc.Prompt.Enabled end)
+				if okCur then origPromptEnabled = cur end
+				pcall(function() Svc.Prompt.Enabled = false end)
 			else
-				Svc.Prompt.Enabled = origPromptEnabled
+				pcall(function() Svc.Prompt.Enabled = origPromptEnabled end)
 			end
 		end, {Gear = false, Info = "Blockiert Kauf-Prompt-Spam (MarketplaceService) und deaktiviert ProximityPrompt-Spam."})
 
@@ -10612,18 +10649,38 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 			if s then installMetatableGuards() end
 		end, {Gear = false, Info = "Blockiert clientseitige TeleportService-Transfers in andere Instanzen."})
 
-		-- 12. Anti-Chat-Spam Filter
+		-- 12. Anti-Chat-Spam Filter (crash-safe: checks ChatVersion, pcall-wrapped, deferred UI notifications)
+		local chatSpamHooked = false
 		local function setChatSpamFilter(enabled)
-			local okTCS, tcs = pcall(function() return game:GetService("TextChatService") end)
-			if not (okTCS and tcs) then return end
-			if not enabled then
-				tcs.OnIncomingMessage = nil
+			local tcs = TextChatSvc
+			if not tcs then
+				local okTCS, s = pcall(function() return game:GetService("TextChatService") end)
+				if okTCS then tcs = s TextChatSvc = s end
+			end
+			if not tcs then return end
+			local okVer, ver = pcall(function() return tcs.ChatVersion end)
+			if okVer and ver ~= Enum.ChatVersion.TextChatService then
+				if enabled then
+					Notify("Anti-Chat-Spam", "Spiel nutzt LegacyChatService (TextChatService-Filter uebersprungen).", "Info")
+				end
 				return
 			end
-			tcs.OnIncomingMessage = function(message)
-				if Env.AntiProtections.AntiChatSpam and message and message.TextSource then
-					local uid = message.TextSource.UserId
-					if uid ~= player.UserId then
+			if not enabled then
+				if chatSpamHooked then
+					pcall(function() tcs.OnIncomingMessage = nil end)
+					chatSpamHooked = false
+				end
+				return
+			end
+			local okSet = pcall(function()
+				tcs.OnIncomingMessage = function(message)
+					if not State.Running or not Env.AntiProtections.AntiChatSpam then return nil end
+					local okBody, resultProps = pcall(function()
+						if not message then return nil end
+						local src = message.TextSource
+						if not src then return nil end
+						local uid = src.UserId
+						if not uid or uid == player.UserId then return nil end
 						local now = os.clock()
 						local rec = Env.ChatSpamTracker[uid] or {Times = {}, LastMsg = "", Dupes = 0}
 						Env.ChatSpamTracker[uid] = rec
@@ -10632,12 +10689,17 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 						end
 						table.insert(rec.Times, now)
 						while #rec.Times > 0 and (now - rec.Times[1]) > 4 do table.remove(rec.Times, 1) end
-						if message.Text == rec.LastMsg then rec.Dupes += 1 else rec.Dupes = 0 rec.LastMsg = message.Text end
+						local txtMsg = tostring(message.Text or "")
+						if txtMsg == rec.LastMsg then rec.Dupes += 1 else rec.Dupes = 0 rec.LastMsg = txtMsg end
 						if #rec.Times >= 4 or rec.Dupes >= 2 or Env.MutedSpammers[uid] then
 							if not Env.MutedSpammers[uid] then
 								Env.MutedSpammers[uid] = true
-								Runtime.Log("INFO", "Anti-Chat-Spam muted UserId " .. tostring(uid))
-								Env.NotifyDetection("Anti-ChatSpam", uid, "Muted spammer", "Info")
+								task.defer(function()
+									if State.Running then
+										Runtime.Log("INFO", "Anti-Chat-Spam muted UserId " .. tostring(uid))
+										if Env.NotifyDetection then pcall(Env.NotifyDetection, "Anti-ChatSpam", uid, "Muted spammer", "Info") end
+									end
+								end)
 							end
 							local props = Instance.new("TextChatMessageProperties")
 							props.Text = ""
@@ -10645,9 +10707,15 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 							pcall(function() props.Translation = "" end)
 							return props
 						end
-					end
+						return nil
+					end)
+					return okBody and resultProps or nil
 				end
-				return nil
+			end)
+			if okSet then
+				chatSpamHooked = true
+			else
+				Notify("Anti-Chat-Spam", "OnIncomingMessage in dieser Umgebung nicht verfuegbar.", "Warn")
 			end
 		end
 		gTrollR:Toggle("Anti-Chat-Spam Filter", false, function(s)
@@ -10946,7 +11014,9 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 			local effJP = (simMode and type(sim.jumpPower) == "number") and sim.jumpPower or (hum and hum.JumpPower or nil)
 			if (ap.AntiJumpForce or (atc.AntiJumpForce and atc.AntiJumpForce.Enabled)) and effJP ~= nil and not Env.AntiTrollSelfActive.AntiJumpForce() then
 				local useJP = (simMode and sim.useJumpPower ~= false) or (hum and hum.UseJumpPower)
-				local jumpDisabled = (not simMode) and hum and (not hum:GetStateEnabled(Enum.HumanoidStateType.Jumping))
+				local okJS, jumpStateEn = false, true
+				if (not simMode) and hum then okJS, jumpStateEn = pcall(function() return hum:GetStateEnabled(Enum.HumanoidStateType.Jumping) end) end
+				local jumpDisabled = okJS and (jumpStateEn == false)
 				local lowJP = useJP and effJP < 20
 				local lowJH = (not simMode) and hum and (not hum.UseJumpPower) and hum.JumpHeight < 2
 				if lowJP or lowJH or jumpDisabled then
@@ -11099,7 +11169,9 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 						if math.abs(rollZ) > 0.08 then
 							local pos = camera.CFrame.Position
 							local look = camera.CFrame.LookVector
-							camera.CFrame = CFrame.lookAt(pos, pos + look, Vector3.new(0, 1, 0))
+							if math.abs(look.Y) < 0.99 then
+								camera.CFrame = CFrame.lookAt(pos, pos + look, Vector3.new(0, 1, 0))
+							end
 						end
 					end
 					Env.ReportDetection("AntiScreenShake", {
@@ -11244,18 +11316,20 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 					local mode = (atc.AntiChatMute and atc.AntiChatMute.Mode) or "Notify+Recover"
 					local recover = (mode == "Recover only" or mode == "Notify+Recover")
 					local muted = false
-					local sg = game:GetService("StarterGui")
-					local okCG, chatOn = pcall(function() return sg:GetCoreGuiEnabled(Enum.CoreGuiType.Chat) end)
-					if okCG and chatOn == false then
-						muted = true
-						if recover then pcall(function() sg:SetCoreGuiEnabled(Enum.CoreGuiType.Chat, true) end) end
+					if StarterGuiSvc then
+						local okCG, chatOn = pcall(function() return StarterGuiSvc:GetCoreGuiEnabled(Enum.CoreGuiType.Chat) end)
+						if okCG and chatOn == false then
+							muted = true
+							if recover then pcall(function() StarterGuiSvc:SetCoreGuiEnabled(Enum.CoreGuiType.Chat, true) end) end
+						end
 					end
-					local okTCS, tcs = pcall(function() return game:GetService("TextChatService") end)
-					if okTCS and tcs then
-						local winCfg = tcs:FindFirstChildOfClass("ChatWindowConfiguration")
-						local inpCfg = tcs:FindFirstChildOfClass("ChatInputBarConfiguration")
-						if winCfg and not winCfg.Enabled then muted = true if recover then pcall(function() winCfg.Enabled = true end) end end
-						if inpCfg and not inpCfg.Enabled then muted = true if recover then pcall(function() inpCfg.Enabled = true end) end end
+					if TextChatSvc then
+						pcall(function()
+							local winCfg = TextChatSvc:FindFirstChildOfClass("ChatWindowConfiguration")
+							local inpCfg = TextChatSvc:FindFirstChildOfClass("ChatInputBarConfiguration")
+							if winCfg and not winCfg.Enabled then muted = true if recover then winCfg.Enabled = true end end
+							if inpCfg and not inpCfg.Enabled then muted = true if recover then inpCfg.Enabled = true end end
+						end)
 					end
 					if muted then
 						Env.ReportDetection("AntiChatMute", {
@@ -11280,7 +11354,8 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 			table.clear(Env.ForceFieldEntities)
 			if animTrollConn then animTrollConn:Disconnect() animTrollConn = nil end
 			if Env.AntiProtections.AntiChatSpam then setChatSpamFilter(false) end
-			if Env.AntiProtections.AntiPromptSpam then Svc.Prompt.Enabled = origPromptEnabled end
+			if Env.AntiProtections.AntiPromptSpam then pcall(function() Svc.Prompt.Enabled = origPromptEnabled end) end
+			if kickHookInstalled and savedGuardNamecall and type(hookmetamethod) == "function" then pcall(hookmetamethod, game, "__namecall", savedGuardNamecall) savedGuardNamecall = nil kickHookInstalled = false end
 			if pathBeam then pathBeam:Destroy() pathBeam = nil end
 			if hitSelBox then hitSelBox:Destroy() hitSelBox = nil end
 			if devEmitter then devEmitter:Destroy() devEmitter = nil end
@@ -12424,26 +12499,30 @@ __BUNDLE_MODULES["features/extras/v39_v40"] = function(GP)
 					local mt = getrawmetatable(game)
 					local oldNamecall = mt.__namecall
 					setreadonly(mt, false)
+					local inSpyHook = false
 					mt.__namecall = newcclosure(function(self, ...)
-						if type(checkcaller) == "function" and checkcaller() then
+						if inSpyHook or not State.Running or (type(checkcaller) == "function" and checkcaller()) then
 							return oldNamecall(self, ...)
 						end
 						local method = getnamecallmethod()
 						if (method == "FireServer" or method == "InvokeServer") and State.RemoteSpyActive then
+							inSpyHook = true
 							local args = {...}
 							local srcLine = ""
 							pcall(function()
 								local s1, l1 = debug.info(2, "sl")
 								srcLine = tostring(s1 or "") .. ":" .. tostring(l1 or "")
 							end)
+							local okFN, fnStr = pcall(function() return self:GetFullName() end)
 							table.insert(Env.RemoteSpyLogs, 1, {
 								Time = os.date("%H:%M:%S"),
 								Method = method,
-								Instance = pcall(function() return self:GetFullName() end) and self:GetFullName() or tostring(self),
+								Instance = okFN and fnStr or tostring(self),
 								Args = args,
 								Trace = srcLine,
 							})
 							if #Env.RemoteSpyLogs > 200 then table.remove(Env.RemoteSpyLogs) end
+							inSpyHook = false
 						end
 						return oldNamecall(self, ...)
 					end)
@@ -14200,10 +14279,11 @@ __BUNDLE_MODULES["features/runtime_loop"] = function(GP)
 					lastKillAuraTick = os.clock()
 					table.sort(targets, function(a, b) return a.Dist < b.Dist end)
 					if State.KillAuraFaceTarget then
+						local curPos = Env.CachedRoot.Position
 						local p = targets[1].Root.Position
-						local flat = Vector3.new(p.X, myPos.Y, p.Z)
-						if (flat - myPos).Magnitude > 0.1 then
-							Env.CachedRoot.CFrame = CFrame.lookAt(myPos, flat)
+						local flat = Vector3.new(p.X, curPos.Y, p.Z)
+						if (flat - curPos).Magnitude > 0.1 then
+							Env.CachedRoot.CFrame = CFrame.lookAt(curPos, flat)
 						end
 					end
 					pcall(function() tool:Activate() end)
