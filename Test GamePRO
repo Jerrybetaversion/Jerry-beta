@@ -1,11 +1,11 @@
--- GamePro V46.8 | All-in-One Executor Edition (Einzelne Lua-Datei)
+-- GamePro V47 | All-in-One Executor Edition (Einzelne Lua-Datei)
 -- Alle 19 Module + lokale Server-Fallbacks + Executor-Dateispeicherung (writefile/readfile).
 -- Die Studio-Modellversion ist eine Alternative zu dieser Datei.
--- Serverprofile und Testaktionen sind optional. Siehe GamePro_v45.server.lua.
+-- Serverprofile und Testaktionen sind optional (Server-Datei bleibt aus Kompatibilitaetsgruenden bei GamePro_v45.server.lua).
 -- Strg+L: Tastaturliste. Strg+K: Suche. M2/M3: rechte und mittlere Maustaste.
 -- Rechte Strg-Taste oder rechte Umschalt-Taste: Menue. Ende: Zuruecksetzen. Entf: Beenden.
 -- Optionale Dateifunktionen und Auto-Rejoin werden nur bei verfügbarer Schnittstelle angeboten.
--- Quelle: bereitgestellte Ausgabe 43.5. Profilversion 7 liest auch die Versionen 2 bis 6.
+-- Ausgabe: GamePro V47. Profilversion 7 liest auch die Versionen 2 bis 6 (Ordner GamePro_v45 fuer Profil-Kompatibilitaet).
 -- Hinweis: Dieses Dev-Tool nutzt bewusst sichtbare GamePro*-Instanznamen in workspace, Lighting und PlayerGui.
 --      Anti-Cheat-Evasion durch Verschleierung/Randomisierung wird bewusst nicht eingebaut.
 -- Animationen benoetigen passende Rig-Typen und Asset-Berechtigungen.
@@ -25,15 +25,15 @@ type DevLogEntry = {Time: string, Severity: string, Message: string}
 -- Run as a LocalScript in an experience you own or are authorized to test.
 
 -- ============================================================================
--- GamePro V46.8 | Start und Laufzeit
+-- GamePro V47 | Start und Laufzeit
 -- ============================================================================
 
 -- STARTOPTIONEN: in dieser Datei bearbeiten. Ein LocalScript hat keinen dauerhaften lokalen Speicher.
 local Startup = {
 				ShowLoader = true,
 				ReducedMotion = false,
-				Title = "GAMEPRO V46.8",
-				Subtitle = "CONTROL CENTER / EXECUTOR V46.8",
+				Title = "GAMEPRO V47",
+				Subtitle = "CONTROL CENTER / EXECUTOR V47",
 				Accent = Color3.fromRGB(105, 160, 255),
 				Background = Color3.fromRGB(8, 10, 17),
 				SoundId = "", -- optional: rbxassetid://<ID>; leer = stumm
@@ -180,6 +180,7 @@ local Env = {
 	FriendPending = {}, FriendExpires = {}, FriendVersions = {},
 	EntityIds = setmetatable({}, {__mode="k"}), NextEntityId = 0,
 	CleanedUp = false, CleaningUp = false, Testing = false, HeightOverride = nil,
+	Session = {start=os.clock(), frames=0, minimum=math.huge, respawns=0, jumps=0, alerts=0},
 	Diagnostics = {}, ToastCards = {},
 	ProfilerStats = {}, DevLogs = {}, ErrorToastLast = {},
 	ErrorToastsEnabled = true, DoNotDisturb = false, AutoSaveOnPanic = true, ShowStatusBadges = true,
@@ -188,7 +189,7 @@ local Env = {
 	SliderRedoStack = {}, PresetWidgets = {}, LowPower = false,
 	Favorites = {}, Recent = {}, RecentColors = {}, ConfigMergeMode = false, ShowInstanceCount = false, CachedInstanceCount = 0,
 	BaseTextSizes = setmetatable({}, {__mode="k"}),
-	AntiProtections = {AntiFreeze=false, AntiFling=false, AntiBring=false, AntiKill=false, AntiSitLoop=false, AntiBlindBlur=false, AntiStun=false, AntiAnimateTroll=false, AntiPromptSpam=false, AntiTeleport=false, CharacterPhase=false, AntiChatSpam=false, AntiRagdoll=false, AntiVoid=false, AntiAnchor=false, AntiForceField=false, AntiVelocityPush=false, AntiCharacterDestroy=false, AntiScreenShake=false, AntiChatMute=false, AntiCursorLock=false, AntiJumpForce=false},
+	AntiProtections = {AntiFreeze=false, AntiFling=false, AntiBring=false, AntiKill=false, AntiSitLoop=false, AntiBlindBlur=false, AntiStun=false, AntiAnimateTroll=false, AntiPromptSpam=false, AntiTeleport=false, CharacterPhase=false, AntiChatSpam=false, AntiRagdoll=false, AntiVoid=false, AntiAnchor=false, AntiForceField=false, AntiVelocityPush=false, AntiCharacterDestroy=false, AntiScreenShake=false, AntiChatMute=false, AntiCursorLock=false, AntiJumpForce=false, AntiAttach=false, AntiBang=false, AntiToolDrop=false},
 	AntiTrollConfig = {
 		AntiFling = {Enabled=false, Mode="Notify+Recover", VelocityThreshold=140, AngularThreshold=50, CheckInterval=0.1, NotifyVerbosity="Full", LogToDevLogs=true, SoundAlert=true, LastDetection={Time=nil, Trigger="None", Attacker="None", Count=0}},
 		AntiBring = {Enabled=false, Mode="Notify+Recover", DistanceThreshold=28, RecoveryCooldown=1.0, NotifyVerbosity="Full", LogToDevLogs=true, SoundAlert=true, LastDetection={Time=nil, Trigger="None", Attacker="None", Count=0}},
@@ -212,6 +213,9 @@ local Env = {
 		AntiChatMute = {Enabled=false, Mode="Notify+Recover", NotifyVerbosity="Normal", LogToDevLogs=true, SoundAlert=false, LastDetection={Time=nil, Trigger="None", Attacker="None", Count=0}},
 		AntiCursorLock = {Enabled=false, Mode="Notify+Recover", NotifyVerbosity="Normal", LogToDevLogs=true, SoundAlert=false, LastDetection={Time=nil, Trigger="None", Attacker="None", Count=0}},
 		AntiJumpForce = {Enabled=false, Mode="Notify+Recover", NotifyVerbosity="Full", LogToDevLogs=true, SoundAlert=false, LastDetection={Time=nil, Trigger="None", Attacker="None", Count=0}},
+		AntiAttach = {Enabled=false, Mode="Notify+Recover", NotifyVerbosity="Full", LogToDevLogs=true, SoundAlert=true, LastDetection={Time=nil, Trigger="None", Attacker="None", Count=0}},
+		AntiBang = {Enabled=false, Mode="Notify+Recover", NotifyVerbosity="Normal", LogToDevLogs=true, SoundAlert=false, LastDetection={Time=nil, Trigger="None", Attacker="None", Count=0}},
+		AntiToolDrop = {Enabled=false, Mode="Notify+Recover", NotifyVerbosity="Normal", LogToDevLogs=true, SoundAlert=false, LastDetection={Time=nil, Trigger="None", Attacker="None", Count=0}},
 	},
 	CategoryByName = {},
 	UIHandles = {},
@@ -257,7 +261,7 @@ local Env = {
 		Light = {Accent=Color3.fromRGB(85,125,230), WindowBg=Color3.fromRGB(48,52,64), SidebarBg=Color3.fromRGB(38,42,52), ActiveTabBg=Color3.fromRGB(65,72,92)},
 	},
 	Lang = "DE",
-	ImplementedFeatures = {Fly="local", Noclip="local", AutoBhop="local", ZeroG="local", InfiniteJump="local", ClickTP="server-dependent", GodMode="server-dependent", FastRun="server-dependent", AutoRespawnPos="server-dependent", Spectating="local", FlingActive="server-dependent", FakeLag="local", Spinbot="local", ForcefieldBody="local", WeaponSizeMod="local", RapidFire="partial", AimAssist="local", SilentAim="partial", HitboxExpander="local", Treffertest="partial", TargetHUD="local", MasterESP="local", ChinaHat="local", BulletTracers="local", HitmarkerSound="local", WaypointESP="local", ShowRadar="local", ESPOffScreen="local", VehInvisible="local", VehUnlockAll="server-dependent", VehLockInside="local", VehAccelMod="server-dependent", VehHornBoost="server-dependent", ShowWatermark="local", CustomCrosshair="local", ServiceLogActive="local", Freecam="local", Fullbright="local", XRayVision="local", KnockbackGun="local", LocalDeleteMode="local",  UISounds="local", Streamproof="local", AntiFling="local", AntiBring="local", AntiKill="local", AntiSitLoop="local", AntiBlindBlur="local", AntiStun="local", AntiRagdoll="local", AntiChatSpam="local", AntiTeleport="local", AntiPromptSpam="local", AntiAnimateTroll="local", CharacterPhase="local", BacktrackEnabled="server-dependent", BoneVisibleFallback="local", EnemyFOVCone="local", VehicleESPEnabled="local", ItemESPEnabled="local", SoundESPEnabled="local", AltAccountDetect="local", WeaponSpoofEnabled="local", AntiVoid="server-dependent", AntiAnchor="local", AntiForceField="local", AntiVelocityPush="local", AntiCharacterDestroy="local", AntiScreenShake="local", AntiChatMute="local", AntiCursorLock="local", AntiJumpForce="local", FixBlink="local", SafeMode="local", KillAura="partial", WallClimb="local", SpeedMultiplierEnabled="server-dependent", AntiFlinch="local", AntiCooldown="server-dependent", InstantRespawn="server-dependent"},
+	ImplementedFeatures = {Fly="local", Noclip="local", AutoBhop="local", ZeroG="local", InfiniteJump="local", ClickTP="server-dependent", GodMode="server-dependent", FastRun="server-dependent", AutoRespawnPos="server-dependent", Spectating="local", FlingActive="server-dependent", FakeLag="local", Spinbot="local", ForcefieldBody="local", WeaponSizeMod="local", RapidFire="partial", AimAssist="local", SilentAim="partial", HitboxExpander="local", Treffertest="partial", TargetHUD="local", MasterESP="local", ChinaHat="local", BulletTracers="local", HitmarkerSound="local", WaypointESP="local", ShowRadar="local", ESPOffScreen="local", VehInvisible="local", VehUnlockAll="server-dependent", VehLockInside="local", VehAccelMod="server-dependent", VehHornBoost="server-dependent", ShowWatermark="local", CustomCrosshair="local", ServiceLogActive="local", Freecam="local", Fullbright="local", XRayVision="local", KnockbackGun="local", LocalDeleteMode="local",  UISounds="local", Streamproof="local", AntiFling="local", AntiBring="local", AntiKill="local", AntiSitLoop="local", AntiBlindBlur="local", AntiStun="local", AntiRagdoll="local", AntiChatSpam="local", AntiTeleport="local", AntiPromptSpam="local", AntiAnimateTroll="local", CharacterPhase="local", BacktrackEnabled="server-dependent", BoneVisibleFallback="local", EnemyFOVCone="local", VehicleESPEnabled="local", ItemESPEnabled="local", SoundESPEnabled="local", AltAccountDetect="local", WeaponSpoofEnabled="local", AntiVoid="server-dependent", AntiAnchor="local", AntiForceField="local", AntiVelocityPush="local", AntiCharacterDestroy="local", AntiScreenShake="local", AntiChatMute="local", AntiCursorLock="local", AntiJumpForce="local", AntiAttach="local", AntiBang="local", AntiToolDrop="local", FixBlink="local", SafeMode="local", KillAura="partial", WallClimb="local", SpeedMultiplierEnabled="server-dependent", AntiFlinch="local", AntiCooldown="server-dependent", InstantRespawn="server-dependent"},
 	deletedStack = {},
 	spawnedDummies = {},
 	xrayOriginal = {},
@@ -272,7 +276,7 @@ local Env = {
 	AllExtraBindsMap = {},
 	ProfileApplyGeneration = 0,
 	UserProfileTouched = false,
-	CustomProfile = {Title = "GamePro V46.8", Tagline = "Lifetime", ShowFPS = true, CrosshairThickness = 2},
+	CustomProfile = {Title = "GamePro V47", Tagline = "Lifetime", ShowFPS = true, CrosshairThickness = 2},
 	CustomTextSetters = {},
 	AccentFills = {},
 	AccentPills = {},
@@ -345,7 +349,7 @@ local Env = {
 }
 
 local Brand = {
-	Title = "GamePro V46.8",
+	Title = "GamePro V47",
 	Rank = "Lifetime",
 	ToggleKey = Enum.KeyCode.RightControl,
 	StreamproofKey = Enum.KeyCode.Insert,
@@ -685,6 +689,13 @@ Env.AntiTrollSelfActive = {
 	AntiJumpForce = function()
 		return State.VehLockInside or Env.JumpPowerTouched or ((os.clock() - (Env.LastUserMoveModTime or 0)) < 2)
 	end,
+	AntiAttach = function() return false end,
+	AntiBang = function()
+		return State.Fly or State.Freecam or State.Noclip or State.FastRun or State.VehicleFly
+			or State.ZeroG or State.InfiniteJump or State.FlingActive or State.WallClimb
+			or Env.IsSpeedMultiplierActive()
+	end,
+	AntiToolDrop = function() return false end,
 }
 -- V42.6: Central helper to mark user-initiated teleports & sync safe CFrame
 Env.MarkUserTeleport = function(newCF)
@@ -2082,7 +2093,7 @@ GP.CleanupAll = CleanupAll
 
 local __BUNDLE_MODULES = {}
 
--- GamePro V46.8 // ui/icons.lua (Vector Icon Engine)
+-- GamePro V47 // ui/icons.lua (Vector Icon Engine)
 __BUNDLE_MODULES["ui/icons"] = function(GP)
 	local Runtime, TrackConn = GP.Runtime, GP.TrackConn
 	local camera = GP.camera
@@ -2196,7 +2207,7 @@ __BUNDLE_MODULES["ui/icons"] = function(GP)
 	GP.Icons = Icons
 end
 
--- GamePro V46.8 // ui/setup.lua (ScreenGui, Loader, Overlays, Windows & HSV Color Picker)
+-- GamePro V47 // ui/setup.lua (ScreenGui, Loader, Overlays, Windows & HSV Color Picker)
 __BUNDLE_MODULES["ui/setup"] = function(GP)
 	local Startup, Svc, player, Layout, Env, Colors, State, UI = GP.Startup, GP.Svc, GP.player, GP.Layout, GP.Env, GP.Colors, GP.State, GP.UI
 	local Runtime, TrackConn, DragController, corner, stroke, tween, Icons, CleanupAll = GP.Runtime, GP.TrackConn, GP.DragController, GP.corner, GP.stroke, GP.tween, GP.Icons, GP.CleanupAll
@@ -2211,7 +2222,7 @@ __BUNDLE_MODULES["ui/setup"] = function(GP)
 		local guiParent = (GP.Exec and GP.Exec.GetGuiParent(playerGui)) or playerGui
 		local cleanContainers = (guiParent ~= playerGui) and {guiParent, playerGui} or {guiParent}
 		for _, container in ipairs(cleanContainers) do
-			for _, oldName in ipairs({"TestGameProV14", "GameProSuiteV16", "GameProSuiteV17", "GameProSuiteV17_1", "GameProSuiteV18", "GameProSuiteV19", "GameProSuiteV20", "GameProSuiteV37_1", "GameProSuiteV37_2", "GameProSuiteV38_0", "GameProSuiteV38_1", "GameProSuiteV38_2", "GameProSuiteV38_3", "GameProSuiteV38_4", "GameProSuiteV38_5", "GameProSuiteV38_6", "GameProSuiteV39_0", "GameProSuiteV39_1", "GameProSuiteV39_2", "GameProSuiteV40_0", "GameProSuiteV40_1", "GameProSuiteV41_0", "GameProSuiteV42_0", "GameProSuiteV42_1", "GameProSuiteV42_2", "GameProSuiteV42_3", "GameProSuiteV42_4", "GameProSuiteV42_5", "GameProSuiteV42_6", "GameProSuiteV42_7", "GameProSuiteV43_0", "GameProSuiteV43_1", "GameProSuiteV43_2", "GameProSuiteV43_3", "GameProSuiteV43_4", "GameProSuiteV43_5", "GameProSuiteV44_0", "GameProSuiteV45_0", "GameProSuiteV46_0"}) do
+			for _, oldName in ipairs({"TestGameProV14", "GameProSuiteV16", "GameProSuiteV17", "GameProSuiteV17_1", "GameProSuiteV18", "GameProSuiteV19", "GameProSuiteV20", "GameProSuiteV37_1", "GameProSuiteV37_2", "GameProSuiteV38_0", "GameProSuiteV38_1", "GameProSuiteV38_2", "GameProSuiteV38_3", "GameProSuiteV38_4", "GameProSuiteV38_5", "GameProSuiteV38_6", "GameProSuiteV39_0", "GameProSuiteV39_1", "GameProSuiteV39_2", "GameProSuiteV40_0", "GameProSuiteV40_1", "GameProSuiteV41_0", "GameProSuiteV42_0", "GameProSuiteV42_1", "GameProSuiteV42_2", "GameProSuiteV42_3", "GameProSuiteV42_4", "GameProSuiteV42_5", "GameProSuiteV42_6", "GameProSuiteV42_7", "GameProSuiteV43_0", "GameProSuiteV43_1", "GameProSuiteV43_2", "GameProSuiteV43_3", "GameProSuiteV43_4", "GameProSuiteV43_5", "GameProSuiteV44_0", "GameProSuiteV45_0", "GameProSuiteV46_0", "GameProSuiteV46_8", "GameProSuiteV47_0"}) do
 				local oldGui = container:FindFirstChild(oldName)
 				if oldGui then
 					local shutdown = oldGui:FindFirstChild("GameProShutdown")
@@ -2222,7 +2233,7 @@ __BUNDLE_MODULES["ui/setup"] = function(GP)
 		end
 
 		UI.gui = Instance.new("ScreenGui")
-		UI.gui.Name = "GameProSuiteV46_0"
+		UI.gui.Name = "GameProSuiteV47_0"
 		UI.gui.ResetOnSpawn = false
 		UI.gui.IgnoreGuiInset = true
 		UI.gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
@@ -2392,7 +2403,7 @@ __BUNDLE_MODULES["ui/setup"] = function(GP)
 		UI.wmLabel.Size = UDim2.new(1, -16, 1, 0)
 		UI.wmLabel.Position = UDim2.new(0, 8, 0, 0)
 		UI.wmLabel.BackgroundTransparency = 1
-		UI.wmLabel.Text = "GamePro V46.8 - Lifetime - 60 FPS"
+		UI.wmLabel.Text = "GamePro V47 - Lifetime - 60 FPS"
 		UI.wmLabel.Font = Enum.Font.GothamBold
 		UI.wmLabel.TextSize = 11
 		UI.wmLabel.TextColor3 = Colors.Accent
@@ -2761,7 +2772,7 @@ __BUNDLE_MODULES["ui/setup"] = function(GP)
 		UI.brandLogo.Size = UDim2.new(0, 112, 0, 32)
 		UI.brandLogo.Position = UDim2.new(0, 18, 0.5, -16)
 		UI.brandLogo.BackgroundTransparency = 1
-		UI.brandLogo.Text = "GamePro V46.8"
+		UI.brandLogo.Text = "GamePro V47"
 		UI.brandLogo.Font = Enum.Font.GothamMedium
 		UI.brandLogo.TextSize = 24
 		UI.brandLogo.TextColor3 = Colors.TextMain
@@ -2956,7 +2967,7 @@ __BUNDLE_MODULES["ui/setup"] = function(GP)
 		local setBrandLbl = Instance.new("TextLabel", setBrandRow)
 		setBrandLbl.Size = UDim2.new(1, 0, 1, 0)
 		setBrandLbl.BackgroundTransparency = 1
-		setBrandLbl.Text = "GamePro V46.8"
+		setBrandLbl.Text = "GamePro V47"
 		setBrandLbl.Font = Enum.Font.GothamMedium
 		setBrandLbl.TextSize = 26
 		setBrandLbl.TextColor3 = Colors.TextMain
@@ -3161,7 +3172,7 @@ __BUNDLE_MODULES["ui/setup"] = function(GP)
 	end
 end
 
--- GamePro V46.8 // ui/widgets.lua (Notifications, Widget Builders, Category Factory & Floating Settings)
+-- GamePro V47 // ui/widgets.lua (Notifications, Widget Builders, Category Factory & Floating Settings)
 __BUNDLE_MODULES["ui/widgets"] = function(GP)
 	local Svc, player, CONSTANTS, Layout, Env, Colors, State, UI = GP.Svc, GP.player, GP.CONSTANTS, GP.Layout, GP.Env, GP.Colors, GP.State, GP.UI
 	local Runtime, TrackConn, DragController, RegisterConfigWidget, corner, stroke, tween, Icons = GP.Runtime, GP.TrackConn, GP.DragController, GP.RegisterConfigWidget, GP.corner, GP.stroke, GP.tween, GP.Icons
@@ -4484,7 +4495,7 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP)
 	GP.getTargetRoot = getTargetRoot
 end
 
--- GamePro V46.8 // features/combat.lua (Zielkamera, Zielvorschau, Treffertest UI & Targeting Engine)
+-- GamePro V47 // features/combat.lua (Zielkamera, Zielvorschau, Treffertest UI & Targeting Engine)
 __BUNDLE_MODULES["features/combat"] = function(GP)
 	local Env, State, UI, resetHitboxes, Notify, CreateCategory = GP.Env, GP.State, GP.UI, GP.resetHitboxes, GP.Notify, GP.CreateCategory
 	local camera = GP.camera
@@ -4909,7 +4920,7 @@ __BUNDLE_MODULES["features/combat"] = function(GP)
 	end
 end
 
--- GamePro V46.8 // features/visuals.lua (Visuals UI & Pooled ESP / Radar / Arrows Engine)
+-- GamePro V47 // features/visuals.lua (Visuals UI & Pooled ESP / Radar / Arrows Engine)
 __BUNDLE_MODULES["features/visuals"] = function(GP)
 	local Svc, Layout, Env, Colors, State, UI, Runtime, TrackConn = GP.Svc, GP.Layout, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime, GP.TrackConn
 	local corner, stroke, isPartOfMyChar, CreateCategory = GP.corner, GP.stroke, GP.isPartOfMyChar, GP.CreateCategory
@@ -5503,7 +5514,7 @@ __BUNDLE_MODULES["features/visuals"] = function(GP)
 	end
 end
 
--- GamePro V46.8 // features/player.lua (Player/Self, Waypoints/Teleport, Spawner, Resources & V28 Self Tools)
+-- GamePro V47 // features/player.lua (Player/Self, Waypoints/Teleport, Spawner, Resources & V28 Self Tools)
 __BUNDLE_MODULES["features/player"] = function(GP)
 	local Svc, player, Env, Colors, State, UI, TrackConn, corner = GP.Svc, GP.player, GP.Env, GP.Colors, GP.State, GP.UI, GP.TrackConn, GP.corner
 	local restoreNoclipCollision, updateZeroG, applyBodyMaterial, SetFakeLag, UpdateWeaponScale, Notify, CreateCategory, getTargetRoot = GP.restoreNoclipCollision, GP.updateZeroG, GP.applyBodyMaterial, GP.SetFakeLag, GP.UpdateWeaponScale, GP.Notify, GP.CreateCategory, GP.getTargetRoot
@@ -5910,7 +5921,7 @@ __BUNDLE_MODULES["features/player"] = function(GP)
 	end
 end
 
--- GamePro V46.8 // features/vehicle.lua (Vehicle Mods, Auto-Flip & Boosts)
+-- GamePro V47 // features/vehicle.lua (Vehicle Mods, Auto-Flip & Boosts)
 __BUNDLE_MODULES["features/vehicle"] = function(GP)
 	local Svc, Env, State, TrackConn, Notify, CreateCategory = GP.Svc, GP.Env, GP.State, GP.TrackConn, GP.Notify, GP.CreateCategory
 
@@ -6033,7 +6044,7 @@ __BUNDLE_MODULES["features/vehicle"] = function(GP)
 	end
 end
 
--- GamePro V46.8 // features/online.lua (Online Player List, Inspector & Reconnect Tools)
+-- GamePro V47 // features/online.lua (Online Player List, Inspector & Reconnect Tools)
 __BUNDLE_MODULES["features/online"] = function(GP)
 	local Svc, player, Env, Colors, State, UI, TrackConn, corner = GP.Svc, GP.player, GP.Env, GP.Colors, GP.State, GP.UI, GP.TrackConn, GP.corner
 	local Icons, IsFriendCached, Notify, CreateCategory = GP.Icons, GP.IsFriendCached, GP.Notify, GP.CreateCategory
@@ -6245,7 +6256,7 @@ __BUNDLE_MODULES["features/online"] = function(GP)
 
 end
 
--- GamePro V46.8 // features/tools.lua
+-- GamePro V47 // features/tools.lua
 __BUNDLE_MODULES["features/tools"] = function(GP)
 	local Layout, Env, Brand, Colors, State, UI, Runtime, TrackConn = GP.Layout, GP.Env, GP.Brand, GP.Colors, GP.State, GP.UI, GP.Runtime, GP.TrackConn
 	local corner, stroke, Icons, applyBodyMaterial, GetAllEntities, CleanupAll, playUISound, Notify = GP.corner, GP.stroke, GP.Icons, GP.applyBodyMaterial, GP.GetAllEntities, GP.CleanupAll, GP.playUISound, GP.Notify
@@ -6291,8 +6302,8 @@ __BUNDLE_MODULES["features/tools"] = function(GP)
 	do
 		local CatEx = CreateCategory("S", "Tools")
 		local dash = CatEx:AddSubTab("C", "Dashboard")
-		local report = dash:AddGroupbox("Left", "I", "GamePro V46.8  /  Status")
-		report.Frame.Name=report.Frame.Name:gsub("GamePro V46%.8","GamePro V45")
+		local report = dash:AddGroupbox("Left", "I", "GamePro V47  /  Status")
+		report.Frame.Name=report.Frame.Name:gsub("GamePro V47","GamePro V45")
 		local live=dash:AddGroupbox("Right","I","Heartbeat · Top 5 nach Ø Laufzeit")
 		local timing=Instance.new("TextLabel",live.Frame)
 		timing.Size=UDim2.new(1,-24,0,110)
@@ -6585,7 +6596,7 @@ __BUNDLE_MODULES["features/tools"] = function(GP)
 			else Notify("Profile","Kein vorheriges Profil.","Info") end
 		end)
 		undo:FullButton("Bedienung und Grenzen",function()
-			Env.TryShowText("GamePro V46.8", "Rechte Strg-Taste oder rechte Umschalt-Taste öffnet das Menü.\nPos1 holt Fenster zurück. Ende setzt Funktionen zurück. Entf beendet die Suite.\n\nStrg+Z und Strg+Y verwalten die letzten Regleränderungen. Die Profil-Schaltfläche wechselt zwischen den beiden letzten Profilständen.\n\nDie Ziel- und Treffertests verwenden lokale Test-Dummys. Es gibt keine fremden Code-Loader. Lokale JSON-Profile nutzen bei verfügbarer Dateischnittstelle den Ordner GamePro_v45.")
+			Env.TryShowText("GamePro V47", "Rechte Strg-Taste oder rechte Umschalt-Taste öffnet das Menü.\nPos1 holt Fenster zurück. Ende setzt Funktionen zurück. Entf beendet die Suite.\n\nStrg+Z und Strg+Y verwalten die letzten Regleränderungen. Die Profil-Schaltfläche wechselt zwischen den beiden letzten Profilständen.\n\nDie Ziel- und Treffertests verwenden lokale Test-Dummys. Es gibt keine fremden Code-Loader. Lokale JSON-Profile nutzen bei verfügbarer Dateischnittstelle den Ordner GamePro_v45.")
 		end)
 		Env.ShowText=function(title,content)
 			if UI.readout then UI.readout:Destroy() end
@@ -6847,7 +6858,7 @@ __BUNDLE_MODULES["features/tools"] = function(GP)
 	GP.ApplyCustomBrand = ApplyCustomBrand
 end
 
--- GamePro V46.8 // features/extras/v24_v26.lua (V24 Studio+, V25 Control Center & V26 Interface)
+-- GamePro V47 // features/extras/v24_v26.lua (V24 Studio+, V25 Control Center & V26 Interface)
 __BUNDLE_MODULES["features/extras/v24_v26"] = function(GP)
 	local Startup, Svc, player, Layout, Env, Brand, Colors, State = GP.Startup, GP.Svc, GP.player, GP.Layout, GP.Env, GP.Brand, GP.Colors, GP.State
 	local UI, TrackConn, DragController, corner, stroke, Icons, Notify, ApplyAccent = GP.UI, GP.TrackConn, GP.DragController, GP.corner, GP.stroke, GP.Icons, GP.Notify, GP.ApplyAccent
@@ -7440,7 +7451,7 @@ __BUNDLE_MODULES["features/extras/v24_v26"] = function(GP)
 
 		local tools = category:AddSubTab("M", "Macros & Overlays")
 		local monitor = tools:AddGroupbox("Left", "I", "Session HUD")
-		local hud = Instance.new("TextLabel", UI.masterRoot) hud.Name = "GameProV46HUD"
+		local hud = Instance.new("TextLabel", UI.masterRoot) hud.Name = "GameProV47HUD"
 		UI.sessionHUD=hud
 		hud.Size = UDim2.fromOffset(252, 110) hud.Position = UDim2.new(1, -270, 1, -132)
 		hud.BackgroundColor3 = Colors.WindowBg hud.BackgroundTransparency = 0.15 hud.TextColor3 = Colors.TextMain
@@ -7805,7 +7816,7 @@ __BUNDLE_MODULES["features/extras/v24_v26"] = function(GP)
 	end
 end
 
--- GamePro V46.8 // features/esp_builder.lua (V27 Standalone Visual ESP Builder)
+-- GamePro V47 // features/esp_builder.lua (V27 Standalone Visual ESP Builder)
 __BUNDLE_MODULES["features/esp_builder"] = function(GP)
 	local Svc, player, Layout, Env, Colors, State, UI, Runtime = GP.Svc, GP.player, GP.Layout, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime
 	local TrackConn, DragController, corner, stroke, Icons, Notify, CreateCategory = GP.TrackConn, GP.DragController, GP.corner, GP.stroke, GP.Icons, GP.Notify, GP.CreateCategory
@@ -8894,7 +8905,7 @@ __BUNDLE_MODULES["features/esp_builder"] = function(GP)
 	end
 end
 
--- GamePro V46.8 // config/manager.lua (JSON Serialization, Share-Codes, Diff & Profile UI)
+-- GamePro V47 // config/manager.lua (JSON Serialization, Share-Codes, Diff & Profile UI)
 __BUNDLE_MODULES["config/manager"] = function(GP)
 	local Svc, player, Env, Colors, State, UI, Runtime, corner = GP.Svc, GP.player, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime, GP.corner
 	local stroke, playUISound, Notify, addBottomBorder, CreateCategory = GP.stroke, GP.playUISound, GP.Notify, GP.addBottomBorder, GP.CreateCategory
@@ -9507,7 +9518,7 @@ __BUNDLE_MODULES["config/manager"] = function(GP)
 				table.insert(detSlice, Env.DetectionHistory[i])
 			end
 			local payload = {
-				Version = "v46.8",
+				Version = "v47.0",
 				ExportedAt = os.date("%Y-%m-%d %H:%M:%S"),
 				PlaceId = game.PlaceId,
 				JobId = game.JobId,
@@ -9839,7 +9850,7 @@ __BUNDLE_MODULES["config/manager"] = function(GP)
 		end
 		Env.StyleEncode,Env.StyleDecode=b64Encode,b64Decode
 
-		gCfgRight:Section("Quick Presets (V46)")
+		gCfgRight:Section("Quick Presets (V47)")
 		gCfgRight:ButtonRow({
 			{Text = "Legit", OnClick = function() Env.ApplyPreset("Legit") end},
 			{Text = "Rage", OnClick = function() Env.ApplyPreset("Rage") end},
@@ -10200,7 +10211,7 @@ __BUNDLE_MODULES["config/manager"] = function(GP)
 	end
 end
 
--- GamePro V46.8 // features/devsuite.lua (V31 DevSuite, Profiler, Unit & Integration Self-Tests T1-T16, V35.8 UX)
+-- GamePro V47 // features/devsuite.lua (V31 DevSuite, Profiler, Unit & Integration Self-Tests T1-T16, V35.8 UX)
 __BUNDLE_MODULES["features/devsuite"] = function(GP)
 	local Startup, Svc, player, mouse, Env, Colors, State, UI = GP.Startup, GP.Svc, GP.player, GP.mouse, GP.Env, GP.Colors, GP.State, GP.UI
 	local Runtime, TrackConn, DragController, RegisterConfigWidget, corner, stroke, Icons, GetAllEntities = GP.Runtime, GP.TrackConn, GP.DragController, GP.RegisterConfigWidget, GP.corner, GP.stroke, GP.Icons, GP.GetAllEntities
@@ -10218,13 +10229,13 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 	do
 		local Lang = {
 			DE = {
-				Ready = "GamePro V46.8 DevSuite bereit: Konfigurierbares ESP (Standard 1 ms), Diagnostics, Profiler & Dev-Tools.",
+				Ready = "GamePro V47 DevSuite bereit: Konfigurierbares ESP (Standard 1 ms), Diagnostics, Profiler & Dev-Tools.",
 				Copied = "In das Kopierfeld uebertragen.",
 				Cleared = "Geleert.",
 				TestsDone = "Unit-Tests abgeschlossen.",
 			},
 			EN = {
-				Ready = "GamePro V46.8 DevSuite ready: Configurable ESP (default 1 ms), Diagnostics, Profiler & Dev-Tools.",
+				Ready = "GamePro V47 DevSuite ready: Configurable ESP (default 1 ms), Diagnostics, Profiler & Dev-Tools.",
 				Copied = "Copied to output field.",
 				Cleared = "Cleared.",
 				TestsDone = "Unit tests completed.",
@@ -10306,7 +10317,7 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 				if w.Get and w.Get() then table.insert(active,w.Label or key) end
 			end
 			table.sort(active)
-			local lines={"GamePro V46.8 · "..os.date("%Y-%m-%d %H:%M:%S"),
+			local lines={"GamePro V47 · "..os.date("%Y-%m-%d %H:%M:%S"),
 				string.format("%d FPS · Lua %.2f MiB",Env.CurrentFPS or 0,gcinfo()/1024),
 				"Heartbeat · Top 5",Env.TopJobs(),
 				"Aktive Schalter ("..#active..")",#active>0 and table.concat(active,", ") or "Keine",
@@ -10464,7 +10475,7 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 			Runtime.Log("INFO", string.format("Unit-Tests: %d passed, %d failed", passed, failed))
 			Notify("Unit-Tests", Env.T("TestsDone"), failed == 0 and "Success" or "Warn")
 		end)
-		gTests:FullButton("Run Anti-Troll Integration Tests (T1-T17)", function()
+		gTests:FullButton("Run Anti-Troll Integration Tests (T1-T18)", function()
 			local passed, failed = 0, 0
 			local log = {}
 			local function check(name, cond)
@@ -10622,15 +10633,15 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 				State.SafeMode = false
 				check("T9 SpeedMultiplier & SafeMode Guard", multOn and multOff and flyBlocked)
 
-				-- T10: DisarmAllFeatures returns (count, failed), keeps GUI alive + ExportSessionJSON v45.0 schema
+				-- T10: DisarmAllFeatures returns (count, failed), keeps GUI alive + ExportSessionJSON v47.0 schema
 				State.KillAura = true State.WallClimb = true
 				local disCount, disFailed = Env.DisarmAllFeatures()
 				local disarmOk = (State.Running == true) and (State.KillAura == false) and (State.WallClimb == false) and (type(disCount) == "number") and (disFailed == 0)
 				local sessJson = Env.ExportSessionJSON and Env.ExportSessionJSON() or nil
 				local okDec, dec = false, nil
 				if sessJson then okDec, dec = pcall(function() return Svc.Http:JSONDecode(sessJson) end) end
-				local exportOk = okDec and type(dec) == "table" and dec.Version == "v45.0" and type(dec.State) == "table" and type(dec.DevLogs) == "table"
-				check("T10 Disarm (2 returns) & Session-Export v45.0", disarmOk and exportOk)
+				local exportOk = okDec and type(dec) == "table" and dec.Version == "v47.0" and type(dec.State) == "table" and type(dec.DevLogs) == "table"
+				check("T10 Disarm (2 returns) & Session-Export v47.0", disarmOk and exportOk)
 
 				-- T11: V43.5 Bug & UX Regressions (Multiplier=1.0 Dynamic-Sync, Schema-Risky SafeMode, Slider Visual Sync)
 				clearMoveFlags()
@@ -10681,6 +10692,34 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 				State.Set("SafeMode",false)
 				Env.DisarmAllFeatures()
 				check("T17 JumpHeight Set/Clamp/Restore",jhSet and jhClamped and Env.HeightOverride==nil and Env.CachedHum.JumpHeight==5)
+				-- T18: V47 AntiAttach, AntiBang (+ Fly Self-Skip) & AntiToolDrop real tick triggers
+				clearMoveFlags()
+				Env.AntiProtections.AntiAttach = true Env.AntiTrollConfig.AntiAttach.Enabled = true
+				Env.AntiProtections.AntiBang = true Env.AntiTrollConfig.AntiBang.Enabled = true
+				Env.AntiProtections.AntiToolDrop = true Env.AntiTrollConfig.AntiToolDrop.Enabled = true
+				local cAtt = Env.DetectionAttackCounts["AntiAttach"] or 0
+				local cBng = Env.DetectionAttackCounts["AntiBang"] or 0
+				local cTdr = Env.DetectionAttackCounts["AntiToolDrop"] or 0
+				State.Fly = true
+				Env.RunAntiTrollTick(0.016, {foreignAttachCount = 1, bangDist = 1.2, bangVel = 40, droppedToolName = "Sword", suppressRecover = true})
+				local bangSkippedOnFly = ((Env.DetectionAttackCounts["AntiBang"] or 0) == cBng)
+				local attAndDropHit = ((Env.DetectionAttackCounts["AntiAttach"] or 0) == cAtt + 1) and ((Env.DetectionAttackCounts["AntiToolDrop"] or 0) == cTdr + 1)
+				State.Fly = false
+				Env.RunAntiTrollTick(0.016, {bangDist = 1.2, bangVel = 40, suppressRecover = true})
+				local initialHit = (Env.DetectionAttackCounts.AntiBang or 0) == cBng + 1
+				for _, flag in ipairs({"FastRun","VehicleFly","Freecam","Noclip","ZeroG","InfiniteJump","FlingActive","WallClimb"}) do
+					State[flag] = true
+					Env.RunAntiTrollTick(0.016, {bangDist=1.2, bangVel=40, suppressRecover=true})
+					State[flag] = false
+					assert((Env.DetectionAttackCounts.AntiBang or 0) == cBng + 1, "T18 AntiBang: " .. flag)
+				end
+				State.SpeedMultiplierEnabled, State.SpeedMultiplier = true, 1.5
+				Env.RunAntiTrollTick(0.016, {bangDist=1.2, bangVel=40, suppressRecover=true})
+				State.SpeedMultiplierEnabled, State.SpeedMultiplier = false, 1
+				Env.RunAntiTrollTick(0.016, {bangDist=2.5, bangVel=40, suppressRecover=true})
+				Env.RunAntiTrollTick(0.016, {bangDist=1.2, bangVel=18, suppressRecover=true})
+				local bangTriggered = initialHit and ((Env.DetectionAttackCounts["AntiBang"] or 0) == cBng + 1)
+				check("T18 V47 AntiAttach/AntiBang/AntiToolDrop", bangSkippedOnFly and attAndDropHit and bangTriggered)
 			end)
 			if not okRun then failed += 1 table.insert(log, "ERROR: " .. tostring(runErr)) end
 			testBox.Text = string.format("Integration Tests: %d/%d PASS\n%s", passed, passed + failed, table.concat(log, "\n"))
@@ -10981,7 +11020,7 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 		Env.LangTable = {
 			DE = {
 				PalettePlaceholder = "Feature suchen (Enter = Toggle, Esc = Schliessen)...",
-				TourTitle = "Willkommen bei GamePro V46.8",
+				TourTitle = "Willkommen bei GamePro V47",
 				TourSteps = {
 					"1/3 Menue: Oeffne/Schliesse das Menue mit RightControl oder Escape.",
 					"2/3 Schnellsuche: Druecke Ctrl+K fuer die Command-Palette oder nutze @kategorie / is:on / #tag.",
@@ -10990,7 +11029,7 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 			},
 			EN = {
 				PalettePlaceholder = "Search features (Enter = Toggle, Esc = Close)...",
-				TourTitle = "Welcome to GamePro V46.8",
+				TourTitle = "Welcome to GamePro V47",
 				TourSteps = {
 					"1/3 Menu: Toggle the menu with RightControl or close it with Escape.",
 					"2/3 Quick Search: Press Ctrl+K for Command Palette or filter with @category / is:on / #tag.",
@@ -11474,7 +11513,7 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 
 end
 
--- GamePro V46.8 // features/protection.lua (V32 Metatable Guards, Env.RunAntiTrollTick & 0.25s Slow-Loop)
+-- GamePro V47 // features/protection.lua (V32 Metatable Guards, Env.RunAntiTrollTick & 0.25s Slow-Loop)
 __BUNDLE_MODULES["features/protection"] = function(GP)
 	local Svc, player, mouse, Env, Colors, State, UI, Runtime = GP.Svc, GP.player, GP.mouse, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime
 	local TrackConn, DragController, corner, stroke, isPartOfMyChar, Notify, NotifyDetection, CreateCategory = GP.TrackConn, GP.DragController, GP.corner, GP.stroke, GP.isPartOfMyChar, GP.Notify, GP.NotifyDetection, GP.CreateCategory
@@ -11536,7 +11575,7 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 
 		gDiagPlus:FullButton("One-Click Bug-Report (GitHub Markdown)", function()
 			local md = {
-				"## GamePro V46.8 Bug Report",
+				"## GamePro V47 Bug Report",
 				"- **PlaceId:** " .. tostring(game.PlaceId),
 				"- **Connections:** " .. tostring(#Env.Connections) .. " (Pruned: " .. tostring(Env.PrunedConnectionsTotal or 0) .. ")",
 				"- **Heap:** " .. string.format("%.2f MB", gcinfo() / 1024),
@@ -11828,8 +11867,8 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 		tourClose.MouseButton1Click:Connect(function() tourModal.Visible = false end)
 
 		gDisc:FullButton("Start Interactive Feature-Tour", function() showTourStep(1) end)
-		gDisc:FullButton("Show Changelog (V46.8)", function()
-			tourTitle.Text = "Neu in GamePro V46.8"
+		gDisc:FullButton("Show Changelog (V47)", function()
+			tourTitle.Text = "Neu in GamePro V47"
 			tourBody.Text = "Strg+P · Aktionen, Tabs und Designs\nTheme & Lang · Theme-Codes und Layouts\nOrientierung · Kompass, Messung und Graph\nKamerafahrt und Routenlinien\nProfilvergleich und Startansicht\nMini · Favoriten durchsuchen\nGPS1 · einzelne Designs teilen\nDoppelklick auf Reglerwert · Enter bestätigt\nHotkeys mit linker Umschalt- oder Alt-Taste\nRadar und HUDs rasten am Rand ein\nStrg+L · Tastaturliste und Maustasten M2/M3\nLive-Vorschau, Favoriten und Kamera-Bookmarks\nWegpunktgruppen und Routen\nProfil-Diff, Backups, Startprofile und Diagnosebericht"
 			tourIdx = #tourSteps
 			tourModal.Visible = true
@@ -11977,10 +12016,32 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 			table.clear(Env.BlindOriginal)
 		end
 
+		-- 0. 1-Click All Core Anti-Troll Shield
+		gTrollL:FullButton("Alle Core Anti-Troll aktivieren (1-Click)", function()
+			local coreLabels = {
+				"Anti-Fling (Physics Shield)", "Anti-Bring (Positionsprüfung)", "Anti-Kill (Exploit Shield)",
+				"Anti-Sit Loop", "Anti-Freeze (Full Character)", "Anti-Stun (No Ragdoll / Trip)",
+				"Character Phase (No Player Collision)", "Anti-Void (Fall Recovery)", "Anti-Anchor (Root & Foreign Welds)",
+				"Anti-VelocityPush (Knockback Shield)", "Anti-JumpForce (Jump Nerf Shield)",
+				"Anti-Attach (Foreign Weld/Rope Guard)", "Anti-Bang / Anti-Orbit Guard", "Anti-ToolDrop (Keep Equipped Tool)",
+				"Anti-Blind / Anti-Blur", "Anti-ScreenShake (Camera Stabilizer)", "Anti-CursorLock (Mouse Unlocker)", "Fix Blink (Anti-Strobe Guard)"
+			}
+			local enabledCount = 0
+			for _, lbl in ipairs(coreLabels) do
+				for _, w in pairs(Env.AllTogglesMap) do
+					if w and w.Label == lbl and w.Set and not w.Get() then
+						if pcall(w.Set, true) then enabledCount += 1 end
+					end
+				end
+			end
+			Notify("Anti-Troll", string.format("%d Core-Schilde aktiviert!", enabledCount), "Success")
+		end, Colors.GreenBtn)
+
 		-- 1. Anti-Fling
 		Env.BindNextPreset("AntiFling","toggle")
 		gTrollL:Toggle("Anti-Fling (Physics Shield)", false, function(s)
 			Env.AntiProtections.AntiFling = s
+			Env.AntiTrollConfig.AntiFling.Enabled = s
 			if s and Env.CachedRoot then Env.LastSafeCFrame = Env.CachedRoot.CFrame end
 			Notify("Anti-Troll", s and "Anti-Fling aktiv (schuetzt vor Physik-Glitches)." or "Anti-Fling aus.", "Info")
 		end, {Gear = true, Info = "Daempft extreme Geschwindigkeits-Spikes und Kollision mit Flingern. Pausiert bei eigenen Move-Mods (Fly/FastRun/Noclip/VehicleFly/FlingActive) sowie angepasstem WalkSpeed/JumpPower bis Reset auf Standard (16/50)."})
@@ -11989,6 +12050,7 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 		Env.BindNextPreset("AntiBring","toggle")
 		gTrollL:Toggle("Anti-Bring (Positionsprüfung)", false, function(s)
 			Env.AntiProtections.AntiBring = s
+			Env.AntiTrollConfig.AntiBring.Enabled = s
 			if s then Env.LastSafeCFrame = Env.CachedRoot and Env.CachedRoot.CFrame or nil end
 		end, {Gear=true,Info="Prüft unerwartete Positionswechsel anhand der lokalen Bewegung."})
 
@@ -11996,6 +12058,7 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 		Env.BindNextPreset("AntiKill","toggle")
 		gTrollL:Toggle("Anti-Kill (Exploit Shield)", false, function(s)
 			Env.AntiProtections.AntiKill = s
+			Env.AntiTrollConfig.AntiKill.Enabled = s
 			if Env.CachedHum then
 				if s then Env.LastSafeHealth = Env.CachedHum.Health end
 				Env.ApplyHumanoidFlags()
@@ -12005,6 +12068,7 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 		-- 4. Anti-Sit Loop
 		gTrollL:Toggle("Anti-Sit Loop", false, function(s)
 			Env.AntiProtections.AntiSitLoop = s
+			Env.AntiTrollConfig.AntiSitLoop.Enabled = s
 			if Env.CachedHum then
 				pcall(function()
 					Env.ApplyHumanoidFlags()
@@ -12016,17 +12080,22 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 		-- 5. Anti-Freeze (Enhanced: all character parts)
 		gTrollL:Toggle("Anti-Freeze (Full Character)", false, function(s)
 			Env.AntiProtections.AntiFreeze = s
+			Env.AntiTrollConfig.AntiFreeze.Enabled = s
 		end, {Gear = true, Info = "Loest Anchored auf allen eigenen Koerperteilen, falls extern eingefroren."})
 
 		-- 6. Anti-Stun
 		gTrollL:Toggle("Anti-Stun (No Ragdoll / Trip)", false, function(s)
 			Env.AntiProtections.AntiStun = s
+			Env.AntiTrollConfig.AntiStun.Enabled = s
+			Env.AntiProtections.AntiRagdoll = s
+			Env.AntiTrollConfig.AntiRagdoll.Enabled = s
 			Env.ApplyHumanoidFlags()
 		end, {Gear = true, Info = "Hebt PlatformStand, Ragdoll, FallingDown und Stolpern sofort auf."})
 
 		-- 7. Character Phase (No-Collision)
 		gTrollL:Toggle("Character Phase (No Player Collision)", false, function(s)
 			Env.AntiProtections.CharacterPhase = s
+			Env.AntiTrollConfig.CharacterPhase.Enabled = s
 			if not s then restorePhaseCollision() end
 		end, {Gear = true, Info = "Schaltet lokal die Kollision mit anderen Spielern ab, damit dich niemand blockieren kann."})
 
@@ -12069,9 +12138,30 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 			Env.AntiTrollConfig.AntiJumpForce.Enabled = s
 		end, {Gear = true, Info = "Blockiert feindliche JumpPower=0/JumpHeight=0-Nerfs, haelt Jumping aktiv und schuetzt SyncDynamicDefault."})
 
+		-- 18. Anti-Attach (V47: removes foreign Welds/Ropes/Rods attached to your character)
+		gTrollL:Toggle("Anti-Attach (Foreign Weld/Rope Guard)", false, function(s)
+			Env.AntiProtections.AntiAttach = s
+			Env.AntiTrollConfig.AntiAttach.Enabled = s
+		end, {Gear = true, Info = "Entfernt fremde Weld/WeldConstraint/Rope/Rod-Verbindungen von anderen Spielern an deinem Charakter."})
+
+		-- 19. Anti-Bang / Anti-Orbit (V47: detects close-range clipping/orbiting trolls & phases them out)
+		gTrollL:Toggle("Anti-Bang / Anti-Orbit Guard", false, function(s)
+			Env.AntiProtections.AntiBang = s
+			Env.AntiTrollConfig.AntiBang.Enabled = s
+			if not s and not Env.AntiProtections.CharacterPhase then restorePhaseCollision() end
+		end, {Gear = true, Info = "Erkennt Spieler, die extrem nah (<2.5 st) in deinen Charakter clippen/orbiten, schaltet deren Kollision lokal ab und weicht aus."})
+
+		-- 20. Anti-ToolDrop (V47: recovers equipped tool if forcibly dropped into workspace)
+		gTrollL:Toggle("Anti-ToolDrop (Keep Equipped Tool)", false, function(s)
+			Env.AntiProtections.AntiToolDrop = s
+			Env.AntiTrollConfig.AntiToolDrop.Enabled = s
+			if not s then Env.LastEquippedTool = nil end
+		end, {Gear = false, Info = "Holt dein zuletzt ausgeruestetes Tool lokal ins Backpack zurueck, falls ein Script es zwangsweise in den Workspace droppt."})
+
 		-- 8. Anti-Blind / Anti-Blur
 		gTrollR:Toggle("Anti-Blind / Anti-Blur", false, function(s)
 			Env.AntiProtections.AntiBlindBlur = s
+			Env.AntiTrollConfig.AntiBlindBlur.Enabled = s
 			if not s then restoreBlindEffects() end
 		end, {Gear = true, Info = "Ignoriert fremde Blur-, Rauch- und Blend-Effekte in Lighting, Character & PlayerGui."})
 
@@ -12095,6 +12185,7 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 		end
 		gTrollR:Toggle("Animate Bypass (Anti-Animate-Troll)", false, function(s)
 			Env.AntiProtections.AntiAnimateTroll = s
+			Env.AntiTrollConfig.AntiAnimateTroll.Enabled = s
 			bindAntiAnimate()
 		end, {Gear = false, Info = "Stoppt fremde Action-Animationen, die andere auf deinem Charakter ausloesen."})
 		TrackConn(player.CharacterAdded:Connect(function()
@@ -12106,6 +12197,7 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 		if not okPE then origPromptEnabled = true end
 		gTrollR:Toggle("Anti-Prompt-Spam (ProximityPrompt Pause)", false, function(s)
 			Env.AntiProtections.AntiPromptSpam = s
+			Env.AntiTrollConfig.AntiPromptSpam.Enabled = s
 			if s then
 				local okCur, cur = pcall(function() return Svc.Prompt.Enabled end)
 				if okCur then origPromptEnabled = cur end
@@ -12116,7 +12208,8 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 		end,{Gear=false,Info="Pausiert ProximityPrompts auf diesem Client."})
 
 		gTrollR:Toggle("Teleport-Hinweise",false,function(s)
-			Env.AntiProtections.AntiTeleport=s
+			Env.AntiProtections.AntiTeleport = s
+			Env.AntiTrollConfig.AntiTeleport.Enabled = s
 		end,{Gear=false,Info="Zeigt an, wenn Roblox einen Instanzwechsel meldet."})
 		TrackConn(player.OnTeleport:Connect(function(phase)
 			if State.Running and Env.AntiProtections.AntiTeleport then
@@ -12139,7 +12232,8 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 			return r.duplicate>=3 or r.count>3
 		end
 		gTrollR:Toggle("Anti-Chat-Spam Filter",false,function(s)
-			Env.AntiProtections.AntiChatSpam=s
+			Env.AntiProtections.AntiChatSpam = s
+			Env.AntiTrollConfig.AntiChatSpam.Enabled = s
 			table.clear(Env.ChatSpamTracker)
 		end,{Gear=false,Info="Blendet Wiederholungen im GamePro-Chatfenster aus. Der Spielchat bleibt unverändert."})
 
@@ -12263,8 +12357,14 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 					if (mode == "Recover only" or mode == "Notify+Recover") and not (simMode and sim.suppressRecover) and root then
 						root.AssemblyLinearVelocity = Vector3.zero
 						root.AssemblyAngularVelocity = Vector3.zero
+						for _, p in ipairs(Env.CachedParts) do
+							if p and p.Parent then
+								p.AssemblyLinearVelocity = Vector3.zero
+								p.AssemblyAngularVelocity = Vector3.zero
+							end
+						end
 						if Env.LastSafeCFrame then root.CFrame = Env.LastSafeCFrame end
-						action = "Mitigated (velocity reset + CFrame recovery)"
+						action = "Mitigated (full-body velocity reset + CFrame recovery)"
 					end
 					local sev = (vel > vTh * 3 or ang > aTh * 3) and "High" or "Medium"
 					Env.ReportDetection("AntiFling", {
@@ -12459,7 +12559,19 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 					})
 				end
 			end
-			if simMode then return end
+			-- 9b. V47 Sim-Testable Hooks for AntiAttach, AntiBang & AntiToolDrop (used by T18)
+			if simMode then
+				if (ap.AntiAttach or (atc.AntiAttach and atc.AntiAttach.Enabled)) and type(sim.foreignAttachCount) == "number" and sim.foreignAttachCount > 0 and not Env.AntiTrollSelfActive.AntiAttach() then
+					Env.ReportDetection("AntiAttach", {Method = "Foreign Weld/Rope attached to Character", Attacker = sim.attackerName or "Nearby Player", Trigger = sim.foreignAttachCount .. " foreign constraint(s)", Affected = "Character", Action = "Detected only", Severity = "High"})
+				end
+				if (ap.AntiBang or (atc.AntiBang and atc.AntiBang.Enabled)) and type(sim.bangDist) == "number" and type(sim.bangVel) == "number" and sim.bangDist < 2.5 and sim.bangVel > 18 and not Env.AntiTrollSelfActive.AntiBang() then
+					Env.ReportDetection("AntiBang", {Method = "Close-range clipping / orbit troll", Attacker = sim.attackerName or "Nearby Player", Trigger = string.format("Dist=%.1f | Vel=%.1f", sim.bangDist, sim.bangVel), Affected = "HumanoidRootPart", Action = "Detected only", Severity = "Medium"})
+				end
+				if (ap.AntiToolDrop or (atc.AntiToolDrop and atc.AntiToolDrop.Enabled)) and type(sim.droppedToolName) == "string" and #sim.droppedToolName > 0 and not Env.AntiTrollSelfActive.AntiToolDrop() then
+					Env.ReportDetection("AntiToolDrop", {Method = "Forced Tool drop to Workspace", Attacker = "Unknown", Trigger = "Tool=" .. sim.droppedToolName, Affected = sim.droppedToolName, Action = "Detected only", Severity = "Medium"})
+				end
+				return
+			end
 
 			-- 4. Anti-Sit Loop
 			if (ap.AntiSitLoop or (atc.AntiSitLoop and atc.AntiSitLoop.Enabled)) and hum and hum.Sit and not Env.AntiTrollSelfActive.AntiSitLoop() then
@@ -12729,6 +12841,93 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 					end
 				end
 
+				-- 16a. Anti-Attach (V47: removes foreign welds/ropes/rods from other players)
+				if (ap.AntiAttach or (atc.AntiAttach and atc.AntiAttach.Enabled)) and char and not Env.AntiTrollSelfActive.AntiAttach() then
+					local mode = (atc.AntiAttach and atc.AntiAttach.Mode) or "Notify+Recover"
+					local recover = (mode == "Recover only" or mode == "Notify+Recover")
+					local removed = 0
+					for _, d in ipairs(char:GetDescendants()) do
+						if d:IsA("WeldConstraint") or d:IsA("Weld") or d:IsA("RopeConstraint") or d:IsA("RodConstraint") then
+							local p0 = (d:IsA("WeldConstraint") or d:IsA("Weld")) and d.Part0 or (d.Attachment0 and d.Attachment0.Parent)
+							local p1 = (d:IsA("WeldConstraint") or d:IsA("Weld")) and d.Part1 or (d.Attachment1 and d.Attachment1.Parent)
+							local foreign0 = p0 and p0:IsA("BasePart") and not p0:IsDescendantOf(char)
+							local foreign1 = p1 and p1:IsA("BasePart") and not p1:IsDescendantOf(char)
+							if foreign0 or foreign1 then
+								local otherPart = foreign0 and p0 or p1
+								local otherModel = otherPart and otherPart:FindFirstAncestorOfClass("Model")
+								local otherPlr = otherModel and Svc.Players:GetPlayerFromCharacter(otherModel)
+								if otherPlr and otherPlr ~= player then
+									removed += 1
+									if recover then pcall(function() d:Destroy() end) end
+								end
+							end
+						end
+					end
+					if removed > 0 then
+						Env.ReportDetection("AntiAttach", {
+							Method = "Foreign Weld/Rope attached to Character",
+							Attacker = "Nearby Player",
+							Trigger = removed .. " foreign constraint(s)",
+							Affected = "Character",
+							Action = recover and "Mitigated (destroyed foreign constraints)" or "Detected only",
+							Severity = "High",
+						})
+					end
+				end
+
+				-- 16b. Anti-Bang / Anti-Orbit (V47: phases out players clipping inside your root)
+				if (ap.AntiBang or (atc.AntiBang and atc.AntiBang.Enabled)) and root and not Env.AntiTrollSelfActive.AntiBang() then
+					local mode = (atc.AntiBang and atc.AntiBang.Mode) or "Notify+Recover"
+					local recover = (mode == "Recover only" or mode == "Notify+Recover")
+					for _, plr in ipairs(Svc.Players:GetPlayers()) do
+						if plr ~= player and plr.Character then
+							local oRoot = plr.Character:FindFirstChild("HumanoidRootPart")
+							if oRoot and (oRoot.Position - root.Position).Magnitude < 2.5 and oRoot.AssemblyLinearVelocity.Magnitude > 18 then
+								if recover then
+									for _, p in ipairs(plr.Character:GetDescendants()) do
+										if p:IsA("BasePart") and p.CanCollide then
+											if Env.PhaseOriginalCollide[p] == nil then Env.PhaseOriginalCollide[p] = true end
+											p.CanCollide = false
+										end
+									end
+								end
+								Env.ReportDetection("AntiBang", {
+									Method = "Close-range clipping / orbit troll",
+									Attacker = plr.DisplayName,
+									Trigger = string.format("Dist=%.1f | Vel=%.1f", (oRoot.Position - root.Position).Magnitude, oRoot.AssemblyLinearVelocity.Magnitude),
+									Affected = "HumanoidRootPart",
+									Action = recover and "Mitigated (phased attacker collision)" or "Detected only",
+									Severity = "Medium",
+								})
+								break
+							end
+						end
+					end
+				end
+
+				-- 16c. Anti-ToolDrop (V47: re-parents forcibly dropped tool back to Backpack)
+				if (ap.AntiToolDrop or (atc.AntiToolDrop and atc.AntiToolDrop.Enabled)) and char and not Env.AntiTrollSelfActive.AntiToolDrop() then
+					local curTool = char:FindFirstChildOfClass("Tool")
+					if curTool then
+						Env.LastEquippedTool = curTool
+					elseif Env.LastEquippedTool and Env.LastEquippedTool.Parent == workspace then
+						local bp = player:FindFirstChildOfClass("Backpack")
+						local tName = Env.LastEquippedTool.Name
+						local mode = (atc.AntiToolDrop and atc.AntiToolDrop.Mode) or "Notify+Recover"
+						local recover = (mode == "Recover only" or mode == "Notify+Recover")
+						if recover and bp then pcall(function() Env.LastEquippedTool.Parent = bp end) end
+						Env.ReportDetection("AntiToolDrop", {
+							Method = "Forced Tool drop to Workspace",
+							Attacker = "Unknown",
+							Trigger = "Tool=" .. tName,
+							Affected = tName,
+							Action = recover and "Mitigated (returned tool to Backpack)" or "Detected only",
+							Severity = "Medium",
+						})
+						Env.LastEquippedTool = nil
+					end
+				end
+
 				-- 16. Anti-ChatMute (V43.5: restores CoreGui Chat & TextChatService InputBar)
 				if (ap.AntiChatMute or (atc.AntiChatMute and atc.AntiChatMute.Enabled)) then
 					local mode = (atc.AntiChatMute and atc.AntiChatMute.Mode) or "Notify+Recover"
@@ -12769,6 +12968,7 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 			restoreBlindEffects()
 			Env.RestoreHumanoidFlags()
 			table.clear(Env.ForceFieldEntities)
+			Env.LastEquippedTool = nil
 			if animTrollConn then animTrollConn:Disconnect() animTrollConn = nil end
 			table.clear(Env.ChatSpamTracker)
 			if Env.AntiProtections.AntiPromptSpam then pcall(function() Svc.Prompt.Enabled = origPromptEnabled end) end
@@ -12783,7 +12983,7 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 
 end
 
--- GamePro V46.8 // features/extras/v37_v38.lua (V37 Kill-Feed/Macro Recorder & V38 Suite)
+-- GamePro V47 // features/extras/v37_v38.lua (V37 Kill-Feed/Macro Recorder & V38 Suite)
 __BUNDLE_MODULES["features/extras/v37_v38"] = function(GP)
 	local Svc, player, mouse, Env, Colors, State, UI, TrackConn = GP.Svc, GP.player, GP.mouse, GP.Env, GP.Colors, GP.State, GP.UI, GP.TrackConn
 	local corner, stroke, tween, GetAllEntities, Notify, CreateCategory = GP.corner, GP.stroke, GP.tween, GP.GetAllEntities, GP.Notify, GP.CreateCategory
@@ -13397,7 +13597,7 @@ __BUNDLE_MODULES["features/extras/v37_v38"] = function(GP)
 
 end
 
--- GamePro V46.8 // features/extras/v39_v40.lua (V39 Suite & V40 Anti-Troll Config / Detections Browser)
+-- GamePro V47 // features/extras/v39_v40.lua (V39 Suite & V40 Anti-Troll Config / Detections Browser)
 __BUNDLE_MODULES["features/extras/v39_v40"] = function(GP)
 	local Svc, player, Layout, Env, Colors, State, UI, Runtime = GP.Svc, GP.player, GP.Layout, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime
 	local TrackConn, corner, stroke, refreshCharCache, GetAllEntities, Notify, ApplyAccent, CreateCategory = GP.TrackConn, GP.corner, GP.stroke, GP.refreshCharCache, GP.GetAllEntities, GP.Notify, GP.ApplyAccent, GP.CreateCategory
@@ -13525,7 +13725,7 @@ __BUNDLE_MODULES["features/extras/v39_v40"] = function(GP)
 
 		-- #1: Config-Manager Modal
 		local cfgModal = Instance.new("Frame", UI.masterRoot)
-		cfgModal.Name = "GameProV46ConfigModal"
+		cfgModal.Name = "GameProV47ConfigModal"
 		cfgModal.Size = UDim2.fromOffset(520, 380)
 		cfgModal.AnchorPoint = Vector2.new(0.5, 0.5)
 		cfgModal.Position = UDim2.fromScale(0.5, 0.5)
@@ -13542,7 +13742,7 @@ __BUNDLE_MODULES["features/extras/v39_v40"] = function(GP)
 		local cmTitle = Instance.new("TextLabel", cmHead)
 		cmTitle.Size = UDim2.new(1, -44, 1, 0) cmTitle.Position = UDim2.fromOffset(12, 0)
 		UI.profileModalTitle=cmTitle
-		cmTitle.BackgroundTransparency = 1 cmTitle.Text = "Profile · V46.8"
+		cmTitle.BackgroundTransparency = 1 cmTitle.Text = "Profile · V47"
 		cmTitle.Font = Enum.Font.GothamBold cmTitle.TextSize = 12 cmTitle.TextColor3 = Colors.TextMain
 		cmTitle.TextXAlignment = Enum.TextXAlignment.Left cmTitle.ZIndex = 92
 		local cmClose = Instance.new("TextButton", cmHead)
@@ -14216,7 +14416,7 @@ __BUNDLE_MODULES["features/extras/v39_v40"] = function(GP)
 		-- #10: FPS / Memory / Ping Sparklines HUD (60 samples x 3 metrics)
 		local sparkEnabled = false
 		local sparkHud = Instance.new("Frame", UI.masterRoot)
-		sparkHud.Name = "GameProV46SparklinesHUD"
+		sparkHud.Name = "GameProV47SparklinesHUD"
 		sparkHud.Size = UDim2.fromOffset(250, 148)
 		sparkHud.Position = UDim2.new(0, 18, 0, 110)
 		sparkHud.BackgroundColor3 = Colors.WindowBg sparkHud.BackgroundTransparency = 0.12
@@ -14426,7 +14626,7 @@ __BUNDLE_MODULES["features/extras/v39_v40"] = function(GP)
 
 end
 
--- GamePro V46.8 // features/extras/v41_v42.lua (V41 Backtrack/SilentAim/Bezier/EnemyCone & V42 Combat/ESP/Safety Wave)
+-- GamePro V47 // features/extras/v41_v42.lua (V41 Backtrack/SilentAim/Bezier/EnemyCone & V42 Combat/ESP/Safety Wave)
 __BUNDLE_MODULES["features/extras/v41_v42"] = function(GP)
 	local Svc, player, mouse, Env, Colors, State, UI, Runtime = GP.Svc, GP.player, GP.mouse, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime
 	local TrackConn, corner, stroke, Notify, CreateCategory = GP.TrackConn, GP.corner, GP.stroke, GP.Notify, GP.CreateCategory
@@ -15014,7 +15214,7 @@ __BUNDLE_MODULES["features/extras/v41_v42"] = function(GP)
 	end
 end
 
--- GamePro V46.8 // features/runtime_loop.lua (Category Filter, Bullet Tracers, State.Set, RenderStepped, Input, Drag & Autoload)
+-- GamePro V47 // features/runtime_loop.lua (Category Filter, Bullet Tracers, State.Set, RenderStepped, Input, Drag & Autoload)
 __BUNDLE_MODULES["features/runtime_loop"] = function(GP)
 	local Svc, player, mouse, Env, Brand, Colors, State, UI = GP.Svc, GP.player, GP.mouse, GP.Env, GP.Brand, GP.Colors, GP.State, GP.UI
 	local Runtime, TrackConn, DragController, tween, isPartOfMyChar, cleanupFlyConstraints, SetFakeLag, GetAllEntities = GP.Runtime, GP.TrackConn, GP.DragController, GP.tween, GP.isPartOfMyChar, GP.cleanupFlyConstraints, GP.SetFakeLag, GP.GetAllEntities
@@ -15839,8 +16039,8 @@ Env.BindingToggleObj.Modifier = modifier
 			t.TextColor3=Colors.TextMain t.TextWrapped=true t.Text=""
 			return t
 		end
-		local stats={start=os.clock(),frames=0,minimum=math.huge,respawns=0,jumps=0,alerts=0}
-		Env.Session=stats
+		local stats=Env.Session
+		stats.start=os.clock()
 		local spawned=player.Character~=nil
 		TrackConn(player.CharacterAdded:Connect(function()
 			if spawned then stats.respawns+=1 end spawned=true
@@ -16090,7 +16290,7 @@ Env.BindingToggleObj.Modifier = modifier
 		Env.SyncSliderVisual("Base FOV", State.BaseFOV, "Settings")
 	end
 	Env.ProfileBaseline()
-	Notify("GamePro", "GamePro V46.8 bereit.", "Success")
+	Notify("GamePro", "GamePro V47 bereit.", "Success")
 end
 
 -- Compact keyboard view. It operates on the same widgets as the full menu.
@@ -16246,7 +16446,7 @@ local function loadModule(pathParts)
 	if __BUNDLE_MODULES and type(__BUNDLE_MODULES[modKey]) == "function" then
 		return __BUNDLE_MODULES[modKey](GP)
 	end
-	error("[GamePro V46.8] Missing bundled module: " .. modKey)
+	error("[GamePro V47] Missing bundled module: " .. modKey)
 end
 
 local function start()
@@ -16282,7 +16482,7 @@ Env.RefreshMovement()
 end
 local started, failure = xpcall(start, Runtime.Traceback)
 if not started then
-	warn("[GamePro V46.8] Start fehlgeschlagen: "..tostring(failure))
+	warn("[GamePro V47] Start fehlgeschlagen: "..tostring(failure))
 	pcall(CleanupAll)
 	error(failure,0)
 end
