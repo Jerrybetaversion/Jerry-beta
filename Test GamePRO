@@ -1,12 +1,12 @@
 -- F3 Quick menu | F4 Performance | Ctrl+F3 Resume | Studio tools for authorized projects
--- GamePro V57 | PC-Only All-in-One Executor Edition (Einzelne Lua-Datei)
+-- GamePro V57.1 | PC-Only All-in-One Executor Edition (Einzelne Lua-Datei)
 -- Alle 20 Module + lokale Server-Fallbacks + Executor-Dateispeicherung (writefile/readfile).
 -- Die Studio-Modellversion ist eine Alternative zu dieser Datei.
 -- Serverprofile und Testaktionen sind optional (Server-Datei bleibt aus Kompatibilitaetsgruenden bei GamePro_v45.server.lua).
 -- F2: Listen-Menue (GamePro List UI). Strg+L: Tastaturliste. Strg+K: Suche. M2/M3: rechte und mittlere Maustaste.
 -- Rechte Strg-Taste oder rechte Umschalt-Taste: Menue. Ende: Zuruecksetzen. Entf: Beenden.
 -- Optionale Dateifunktionen und Auto-Rejoin werden nur bei verfügbarer Schnittstelle angeboten.
--- Ausgabe: GamePro V57. Profilversion 7 liest auch die Versionen 2 bis 6 (automatische Migration aus GamePro_v45 nach GamePro/profiles).
+-- Ausgabe: GamePro V57.1. Profilversion 7 liest auch die Versionen 2 bis 6 (automatische Migration aus GamePro_v45 nach GamePro/profiles).
 -- Hinweis: Dieses Dev-Tool nutzt bewusst sichtbare GamePro*-Instanznamen in workspace, Lighting und PlayerGui.
 --      Anti-Cheat-Evasion durch Verschleierung/Randomisierung wird bewusst nicht eingebaut.
 -- Animationen benoetigen passende Rig-Typen und Asset-Berechtigungen.
@@ -26,12 +26,12 @@ type DevLogEntry = {Time: string, Severity: string, Message: string}
 -- Run as a LocalScript in an experience you own or are authorized to test.
 
 -- ============================================================================
--- GamePro V57 | Zentrale Versionsverwaltung, Start und Laufzeit
+-- GamePro V57.1 | Zentrale Versionsverwaltung, Start und Laufzeit
 -- ============================================================================
 
 local Version = {
 	Major = 57,
-	Minor = 0,
+	Minor = 1,
 	Patch = 0,
 	Name = "GamePro",
 	Platform = "PC",
@@ -39,7 +39,7 @@ local Version = {
 	LegacyFolder = "GamePro_v45",
 	RootFolder = "GamePro",
 }
-Version.Tag = string.format("V%d", Version.Major)
+Version.Tag = string.format("V%d.%d", Version.Major,Version.Minor)
 Version.SemVer = string.format("%d.%d.%d", Version.Major, Version.Minor, Version.Patch)
 Version.Full = string.format("v%d.%d.%d-%s", Version.Major, Version.Minor, Version.Patch, Version.Platform)
 Version.Title = string.format("%s %s", Version.Name, Version.Tag)
@@ -168,19 +168,30 @@ do
 	Exec.WriteCount = 0
 	Exec.FailedWriteCount = 0
 	Exec.LastWriteErrorTime = "—"
-	function Exec.SaveFile(path, content)
+	Exec.WriteLimitPerSecond=24
+ Exec.WriteTimes={}
+ function Exec.SaveFile(path, content)
 		-- Bug 37 Fix: Waehrend laufender Selbsttests niemals ins echte Dateisystem schreiben!
 		if Exec.TestIsolationActive then
 			Exec.BlockedLiveWriteCount = (Exec.BlockedLiveWriteCount or 0) + 1
 			return false, "blocked_during_tests"
 		end
 		if not Exec.HasFS or type(content) ~= "string" then return false end
-		Exec.EnsureFolder()
-		local ok, res = pcall(Exec.writefile, path, content)
+		local times,now=Exec.WriteTimes,os.clock()
+  while times[1] and now-times[1]>=1 do table.remove(times,1) end
+  if #times+((type(path)=="string" and path:sub(1,#Exec.ProfilesFolder+1)==Exec.ProfilesFolder.."/" and path:sub(-5)==".json") and 1 or 0)>=Exec.WriteLimitPerSecond then return false,"write_rate_limit" end
+  table.insert(times,now)
+  Exec.EnsureFolder()
+  local ok, res = pcall(Exec.writefile, path, content)
 		-- Bug 1 Fix: treat explicit `false` return as failure while allowing `nil` or `true`
 		local succeeded = ok and (res ~= false)
 		if succeeded then
 			Exec.WriteCount = (Exec.WriteCount or 0) + 1
+   if Exec.ProfileDigest and type(path)=="string" and path:sub(1,#Exec.ProfilesFolder+1)==Exec.ProfilesFolder.."/" and path:sub(-5)==".json" then
+    local hash=Exec.ProfileDigest(content)
+    local done=Exec.SaveFile(path..".sha256",hash)
+    if not done then warn("GamePro: checksum write failed") end
+   end
 		else
 			Exec.FailedWriteCount = (Exec.FailedWriteCount or 0) + 1
 			Exec.LastWriteErrorTime = os.date("%H:%M:%S")
@@ -243,7 +254,7 @@ do
 		end
 	end
 
-	function Exec.AppendLogFile(path, line, fsOverride)
+	local function appendUnlocked(path, line, fsOverride)
 		local fs = fsOverride or Exec
 		if not fs or not fs.HasFS or type(path) ~= "string" or type(line) ~= "string" then
 			return false, "invalid_args"
@@ -265,7 +276,21 @@ do
 		return fs.SaveFile(path, combined)
 	end
 
-	-- Bug 60 Fix: Gepufferte, deduplizierte Log-Warteschlange (schreibt gebuendelt statt synchron pro Event)
+	local writingLogs=setmetatable({},{__mode="k"})
+ function Exec.AppendLogFile(path,line,fsOverride)
+  local fs=fsOverride or Exec
+  local start=os.clock()
+  while writingLogs[fs] do
+   if writingLogs[fs]==coroutine.running() or os.clock()-start>3 then return false,"log_busy" end
+   task.wait()
+  end
+  writingLogs[fs]=coroutine.running() or true
+  local ok,res,why=pcall(appendUnlocked,path,line,fs)
+  writingLogs[fs]=nil
+  if not ok then return false,tostring(res) end
+  return res,why
+ end
+ -- Bug 60 Fix: Gepufferte, deduplizierte Log-Warteschlange (schreibt gebuendelt statt synchron pro Event)
 	function Exec.QueueLogLine(path, line)
 		if type(path) ~= "string" or type(line) ~= "string" or line == "" then return false end
 		local q = Exec.LogQueue
@@ -302,13 +327,17 @@ do
 			table.insert(byPath[item.path], txt)
 		end
 		table.clear(q)
-		local flushed = 0
+		local flushed,failedWrite = 0,false
 		for _, p in ipairs(order) do
 			local block = table.concat(byPath[p], "\n")
 			local ok = Exec.AppendLogFile(p, block, fs)
-			if ok then flushed += #byPath[p] end
-		end
-		return true, flushed
+			if ok then flushed += #byPath[p]
+   else
+    for _,line in ipairs(byPath[p]) do Exec.QueueLogLine(p,line) end
+    failedWrite=true
+   end
+  end
+  return not failedWrite, flushed
 	end
 
 	function Exec.LoadFile(path)
@@ -956,6 +985,40 @@ local State = {
 }
 
 local Runtime = {}
+-- SHA-256 integrity check for local configuration data.
+do
+ local K={0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0xfc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x6ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2}
+ function Runtime.SHA256(data)
+  local band,bxor,bnot,ror,shr=bit32.band,bit32.bxor,bit32.bnot,bit32.rrotate,bit32.rshift
+  local h={0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19}
+  local size=#data
+  local function word(n) return string.char(shr(n,24),band(shr(n,16),255),band(shr(n,8),255),band(n,255)) end
+  data=data.."\128"..string.rep("\0",(55-size)%64)..word(math.floor(size/536870912))..word(size*8)
+  local w={}
+  for start=1,#data,64 do
+   for i=1,16 do
+    local j=start+(i-1)*4
+    local a,b,c,d=string.byte(data,j,j+3)
+    w[i]=((a*256+b)*256+c)*256+d
+   end
+   for i=17,64 do
+    local x,y=w[i-15],w[i-2]
+    w[i]=(w[i-16]+bxor(ror(x,7),ror(x,18),shr(x,3))+w[i-7]+bxor(ror(y,17),ror(y,19),shr(y,10)))%4294967296
+   end
+   local a,b,c,d,e,f,g,z=unpack(h)
+   for i=1,64 do
+    local p=z+bxor(ror(e,6),ror(e,11),ror(e,25))+bxor(band(e,f),band(bnot(e),g))+K[i]+w[i]
+    local q=bxor(ror(a,2),ror(a,13),ror(a,22))+bxor(band(a,b),band(a,c),band(b,c))
+    a,b,c,d,e,f,g,z=(p+q)%4294967296,a,b,c,(d+p)%4294967296,e,f,g
+   end
+   for i,v in ipairs({a,b,c,d,e,f,g,z}) do h[i]=(h[i]+v)%4294967296 end
+  end
+  for i=1,8 do h[i]=string.format("%08x",h[i]) end
+  return table.concat(h)
+ end
+end
+
+Exec.ProfileDigest=Runtime.SHA256
 function Runtime.Finite(value) return type(value)=="number" and value==value and math.abs(value)<math.huge end
 function Runtime.ToggleAllowed(risky: boolean, value: boolean, safe: boolean): boolean
 	return not (value and risky and safe)
@@ -1120,6 +1183,7 @@ Env.HasForceField = function(char)
 end
 
 -- V43.5: Non-recursive UI sync helpers (prevent slider/toggle UI drift after SpeedMultiplier, SafeMode & Disarm)
+-- With a scope hint, unscoped widgets are deliberately excluded.
 Env.SyncSliderVisual = function(label, val, scopeHint)
 	local updated = 0
 	for _, s in pairs(Env.AllSlidersMap) do
@@ -1149,7 +1213,14 @@ end
 Env.WidgetChangeListeners = Env.WidgetChangeListeners or {}
 Env.SliderUndoStack = Env.SliderUndoStack or {}
 Env.SliderRedoStack = Env.SliderRedoStack or {}
-Env._suppressedWidgets = Env._suppressedWidgets or {}
+Env._suppressedWidgets=setmetatable({},{__mode="k"})
+Env.Modules571={
+ UI={locks=setmetatable({},{__mode="k"}),listeners=true},
+ Cache={status="empty"},Profile={unset={}},Runtime={nativeMarkers=false},
+}
+function Env.SetWidgetListenersEnabled(enabled)
+ Env.Modules571.UI.listeners=enabled==true
+end
 function Env.OnWidgetChanged(fn)
 	if type(fn) ~= "function" then return {Disconnect = function() end} end
 	table.insert(Env.WidgetChangeListeners, fn)
@@ -1196,15 +1267,18 @@ function Env.NotifyWidgetChanged(widget, force)
 		Env.ProfileDirty = true
 		Env.ProfileSaveState = "dirty"
 	end
-	for i = #Env.WidgetChangeListeners, 1, -1 do
-		local fn = Env.WidgetChangeListeners[i]
+	if Env.Disarming or not Env.Modules571.UI.listeners then return end
+ if Env.Studio57 and Env.Studio57.audit and not Env.Testing then pcall(Env.Studio57.audit,widget) end
+ local snapshot=table.clone(Env.WidgetChangeListeners)
+ for i=#snapshot,1,-1 do
+  local fn=snapshot[i]
 		if type(fn) == "function" then pcall(fn, widget) end
 	end
 end
-function Env.RecordSliderUndo(widget, beforeVal)
+function Env.RecordWidgetUndo(widget, beforeVal)
 	if not widget or not widget.Get or not widget.Set or beforeVal == nil then return false end
 	local okCur, curVal = pcall(widget.Get)
-	if okCur and curVal == beforeVal then return false end
+	if not okCur or curVal == beforeVal then return false end
 	Env.SliderUndoStack = Env.SliderUndoStack or {}
 	Env.SliderRedoStack = Env.SliderRedoStack or {}
 	table.clear(Env.SliderRedoStack)
@@ -1219,7 +1293,8 @@ function Env.RecordSliderUndo(widget, beforeVal)
 	while #Env.SliderUndoStack > limit do table.remove(Env.SliderUndoStack, 1) end
 	return true
 end
-function Env.StepHistory(redo)
+Env.RecordSliderUndo=Env.RecordWidgetUndo
+local function stepHistory(redo)
 	Env.SliderUndoStack = Env.SliderUndoStack or {}
 	Env.SliderRedoStack = Env.SliderRedoStack or {}
 	local src = redo and Env.SliderRedoStack or Env.SliderUndoStack
@@ -1229,34 +1304,46 @@ function Env.StepHistory(redo)
 		if not Env.Testing and Env.Notify then Env.Notify("Verlauf", "Keine Aenderung verfuegbar.", "Info") end
 		return false
 	end
-	local now = entry.Get()
-	local targetWidget = entry.Widget or entry
-	Env._suppressedWidgets[targetWidget] = true
-	local ok, applied = pcall(entry.Set, entry.Prev)
-	Env._suppressedWidgets[targetWidget] = nil
-	if not ok or applied == false then
+	local okG,now=pcall(entry.Get)
+ if not okG or now==nil then table.insert(src,entry) return false end
+ local targetWidget=entry.Widget or entry
+ local ok,applied=pcall(Env.ApplyWidgetChange,targetWidget,entry.Prev,{Silent=true,History=true})
+ if not ok or applied == false then
 		table.insert(src, entry)
 		if not Env.Testing and Env.Notify then Env.Notify("Verlauf", "Wert nicht uebernommen.", "Warn") end
 		return false
 	end
 	entry.Prev = now
 	table.insert(dst, entry)
-	Env.NotifyWidgetChanged(targetWidget, true)
+	while #dst>CONSTANTS.UNDO_STACK_MAX do table.remove(dst,1) end
 	if not Env.Testing and Env.Notify then Env.Notify(redo and "Wiederholt" or "Rueckgaengig", entry.Label, "Info") end
 	return true
 end
-function Env.ApplyWidgetChange(widget, value, opts)
-	if not widget or not widget.Set then return false end
-	opts = type(opts) == "table" and opts or {}
-	local beforeVal = nil
-	if widget.Get then
-		local okG, cur = pcall(widget.Get)
-		if okG then beforeVal = opts.BeforeValue ~= nil and opts.BeforeValue or cur end
-	end
-	Env._suppressedWidgets[widget] = true
-	local ok, result = pcall(widget.Set, value)
-	Env._suppressedWidgets[widget] = nil
-	if not ok or result == false then
+function Env.StepHistory(redo)
+ local p=Env.Modules571.Profile
+ if p.stepping then return false end
+ p.stepping=true
+ local ok,result=pcall(stepHistory,redo)
+ p.stepping=nil
+ return ok and result==true
+end
+local function applyChange(widget,value,opts)
+ local missing=Env.Modules571.Profile.unset
+ local beforeVal=missing
+ if opts.BeforeValue~=nil then beforeVal=opts.BeforeValue
+ elseif widget.Get then
+  local got,cur=pcall(widget.Get)
+  if not got then return false end
+  if cur~=nil then beforeVal=cur end
+ end
+ if not opts.SkipValidation and widget.ConfigKey then
+  local map=widget.Kind=="slider" and Env.AllSlidersMap or widget.Kind=="toggle" and Env.AllTogglesMap or widget.Kind=="dropdown" and Env.AllDropdownsMap or widget.Kind=="color" and Env.AllColorsMap
+  if map and map[widget.ConfigKey]==widget and widget.Kind~="keybind" and not Runtime.ValidateWidgetValue(map,widget,value) then return false end
+ end
+ Env._suppressedWidgets[widget]=true
+ local ok,result=pcall(widget.Set,value)
+ Env._suppressedWidgets[widget]=nil
+ if not ok or result == false then
 		local name = tostring(widget.Label or widget.ConfigKey or "Widget")
 		local reason = (not ok) and tostring(result) or "abgelehnt"
 		if not Env.Testing then
@@ -1270,9 +1357,19 @@ function Env.ApplyWidgetChange(widget, value, opts)
 	local afterVal = value
 	if widget.Get then
 		local okA, curA = pcall(widget.Get)
-		if okA then afterVal = curA end
+		if not okA then return false end
+  afterVal=curA
+  if not opts.SkipVerification and not widget.SessionAction and widget.Kind~="keybind" then
+   local expected=value
+   if widget.Kind=="slider" and Runtime.Finite(value) and widget.Min and widget.Max then
+    expected=math.clamp(Runtime.Round(value,widget.Decimals or 0),widget.Min,widget.Max)
+   end
+   if afterVal~=expected and not (Runtime.Finite(expected) and Runtime.Finite(afterVal) and math.abs(expected-afterVal)<1e-6) then
+    return false
+   end
+  end
 	end
-	local changed = (beforeVal == nil) or (afterVal ~= beforeVal)
+	local changed = (beforeVal == missing) or (afterVal ~= beforeVal)
 	if changed then
 		if not opts.Silent and not Env.ImportBusy and not Env.Disarming then
 			Env.UserProfileTouched = true
@@ -1280,8 +1377,8 @@ function Env.ApplyWidgetChange(widget, value, opts)
 				Env.RecordRecentFeature(widget.ConfigKey or widget.Label, widget.Label)
 			end
 		end
-		if opts.RecordUndo and beforeVal ~= nil then
-			Env.RecordSliderUndo(widget, beforeVal)
+		if opts.RecordUndo and beforeVal ~= missing then
+			Env.RecordWidgetUndo(widget, beforeVal)
 		end
 		Env.NotifyWidgetChanged(widget, true)
 	end
@@ -1289,6 +1386,17 @@ function Env.ApplyWidgetChange(widget, value, opts)
 end
 
 -- Keiner der Setter ruft einen UI-Callback erneut auf. Die Anzeige folgt dem Modell.
+function Env.ApplyWidgetChange(widget,value,opts)
+ if not widget or type(widget.Set)~="function" then return false end
+ local locks=Env.Modules571.UI.locks
+ if locks[widget] then return false,"busy" end
+ locks[widget]=true
+ local ok,res=pcall(applyChange,widget,value,type(opts)=="table" and opts or {})
+ Env._suppressedWidgets[widget]=nil
+ locks[widget]=nil
+ if not ok then Runtime.Log("WARN",tostring(res)) return false end
+ return res
+end
 function Env.SetChecked(widget, value)
 	return Env.ApplyWidgetChange(widget, value, {Silent = true})
 end
@@ -1364,16 +1472,16 @@ function Env.SetMovement(key: string, value: any): boolean
 		local origH = (Env.OriginalHumanoid and Runtime.Finite(Env.OriginalHumanoid.JumpHeight)) and Env.OriginalHumanoid.JumpHeight or 7.2
 		local origUsesPower = (Env.OriginalHumanoid and Env.OriginalHumanoid.UseJumpPower == true) or false
 		value = math.clamp(value, 1, State.SafeMode and 12 or 40)
-		local touched = origUsesPower or math.abs(value - origH) >= 0.1
+		-- Explicit height selects height mode, even at the original height.
+  local touched = origUsesPower or value~=origH
 		Env.HeightOverride = touched and value or nil
-		Env.JumpPowerTouched = false
-		State.JumpPower = Env.GetDefaultJumpPower()
+		if not Env.JumpPowerTouched then State.JumpPower = Env.GetDefaultJumpPower() end
 		State.JumpHeight = Env.HeightOverride or origH
 	elseif key == "WalkSpeed" or key == "JumpPower" then
 		local speed = key == "WalkSpeed"
 		local base = speed and Env.GetDefaultWalkSpeed() or Env.GetDefaultJumpPower()
 		value = math.clamp(value, 0, State.SafeMode and (speed and 32 or 75) or 500)
-		local touched = math.abs(value - base) >= 0.1
+		local touched = value~=base
 		if speed then
 			State.FastRun, State.SpeedMultiplierEnabled = false, false
 			Env.WalkSpeedTouched = touched
@@ -1402,11 +1510,16 @@ Env.SafeModeRiskyKeys = {
 	VehicleFly = true, InstantRespawn = true, AntiCooldown = true,
 }
 
+function Env.SignalSafeMode()
+ for _,w in pairs(Env.AllTogglesMap) do
+  if w.Label=="Safe Mode" and w.Set and w.Get then Env.NotifyWidgetChanged(w) return end
+ end
+end
 Env.EnforceSafeMode = function(enabled)
 	State.SafeMode = enabled == true
 	Env.SyncToggleVisual("Safe Mode", State.SafeMode)
 	if not State.SafeMode then
-		if Env.NotifyWidgetChanged then Env.NotifyWidgetChanged({Label = "Safe Mode", Kind = "safemode"}) end
+		Env.SignalSafeMode()
 		if Env.Notify then Env.Notify("Safe Mode", "Safe Mode deaktiviert (alle Features freigegeben).", "Info") end
 		return 0
 	end
@@ -1421,7 +1534,7 @@ Env.EnforceSafeMode = function(enabled)
 	end
 	Env.RefreshMovement()
 	Env.SyncToggleVisual("Safe Mode", true)
-	if Env.NotifyWidgetChanged then Env.NotifyWidgetChanged({Label = "Safe Mode", Kind = "safemode"}) end
+	Env.SignalSafeMode()
 	if Env.Notify then
 		Env.Notify("Safe Mode", string.format("Aktiv: %d riskante Features aus; Speed<=32, Jump<=75.", disabled), "Success")
 	end
@@ -1449,7 +1562,7 @@ function Runtime.MouseKey(kind)
 end
 function Runtime.KeyLabel(code)
 	if not code then return "⌨" end
-	return Runtime.MouseKey(code) and ("M"..code.Name:sub(-1)) or code.Name:sub(1,2)
+	return Runtime.MouseKey(code) and ("M"..code.Name:sub(-1)) or code.Name
 end
 function Runtime.ModifierFor(code)
 	if code.Name=="LeftShift" then return "Shift" end
@@ -1462,7 +1575,7 @@ function Runtime.BindingLabel(key,mod,small)
 	if not key then return "⌨" end
 	local label=(small or Runtime.MouseKey(key)) and Runtime.KeyLabel(key) or key.Name
 	if not mod then return label end
-	return (small and mod:sub(1,1) or mod).."+"..label
+	return tostring(mod).."+"..label
 end
 function Runtime.ParseSlider(text,lo,hi)
 	local v=tonumber((text:gsub(",", ".")))
@@ -1474,13 +1587,13 @@ function Runtime.SnapAxis(pos,limit)
 	if pos>=limit-14 then return limit end
 	return pos
 end
-Env.Held={}
+Env.Held=setmetatable({},{__mode="v"})
 function Env.EndHold(code)
 	local w=Env.Held[code]
 	if not w then return end
 	Env.Held[code]=nil
 	w.Held=false
-	if w.Get() then Env.SetChecked(w,false) end
+	local ok,on=pcall(w.Get) if ok and on then Env.SetChecked(w,false) end
 end
 function Env.EndHolds()
 	for code in pairs(Env.Held) do Env.EndHold(code) end
@@ -1489,33 +1602,35 @@ function Env.PressBinding(w)
 	local code=w.Key
 	if w.BindMode~="Hold" then
 		Env.UserProfileTouched=true
-		return w.Set(not w.Get())
+		return Env.ApplyWidgetChange(w,not w.Get())
 	end
 	if not code or Env.Held[code] or w.Get() then return true end
 	Env.Held[code]=w
 	w.Held=true
 	local ok=Env.SetChecked(w,true)
+ if ok and Env.Held[code]~=w then Env.SetChecked(w,false) return false end
 	if not ok and Env.Held[code]==w then Env.Held[code]=nil w.Held=false end
 	return ok
 end
 function Env.DisarmAllFeatures()
-	if Env.Studio57 and Env.Studio57.reset then pcall(Env.Studio57.reset) end
-	if Env.Disarming then return 0 end
-	Env.EndHolds()
-	if Env.StopRoute then Env.StopRoute() end
-	if Env.ExitBookmark then Env.ExitBookmark() end
-	if Env.StopUtility then Env.StopUtility() end
-	if Env.ClearGuides then Env.ClearGuides() end
-	if Env.ResetWeather then Env.ResetWeather() end
-	Env.Disarming = true
-	local count, failed = 0, 0
-	local ok, err = pcall(function()
-		for _, w in pairs(Env.AllTogglesMap) do
-			if w.Default ~= true and not w.KeepOnDisarm and w.Get and w.Get() then
-				if Env.SetChecked(w, false) then count += 1 else failed += 1 end
-			end
-		end
-		for k in pairs(Env.SafeModeRiskyKeys) do State[k] = false end
+ if Env.Disarming then return 0,0 end
+ Env.Disarming=true
+ local count,failed=0,0
+ local ok,err=pcall(function()
+  if Env.Studio57 and Env.Studio57.reset then pcall(Env.Studio57.reset) end
+  for _,k in ipairs({"EndHolds","StopRoute","ExitBookmark","StopUtility","ClearGuides","ResetWeather"}) do
+   if Env[k] and not pcall(Env[k]) then failed+=1 end
+  end
+  for _,w in pairs(Env.AllTogglesMap) do
+   if w.Default~=true and not w.KeepOnDisarm and w.Get then
+    local got,active=pcall(w.Get)
+    if not got then failed+=1
+    elseif active then
+     if Env.SetChecked(w,false) then count+=1 else failed+=1 end
+    end
+   end
+  end
+  for k in pairs(Env.SafeModeRiskyKeys) do State[k] = false end
 		State.WallClimb, State.AntiFlinch, State.FixBlink = false, false, false
 		State.Freecam, State.GodMode, State.VehLockInside = false, false, false
 		State.AimAssist, State.SilentAim, State.Treffertest, State.MasterESP = false, false, false, false
@@ -1709,10 +1824,10 @@ Runtime.ProfileWindows = {{"1s",1},{"5s",5},{"30s",30}}
 function Runtime.Safe(label,fn,...)
 	if type(fn)~="function" then return false,"Missing callback: "..tostring(label) end
 	local key = tostring(label)
-	local useProfile = (key:sub(1, 7) ~= "Cleanup" and key ~= "UI synchronization")
-	if useProfile then pcall(debug.profilebegin, "GamePro:" .. key) end
-	local profOn = (Env.ProfilerEnabled ~= false)
-	local t0 = profOn and os.clock() or 0
+	local profOn=Env.ProfilerEnabled~=false
+ -- Native markers are opt-in and limited to explicitly synchronous callbacks.
+ local useProfile=profOn and Env.Modules571.Runtime.nativeMarkers and key:sub(1,5)=="Sync:" and pcall(debug.profilebegin,"GamePro:"..key)
+ local t0 = profOn and os.clock() or 0
 	local ok,result=xpcall(fn,Runtime.Traceback,...)
 	if useProfile then pcall(debug.profileend) end
 	if profOn then
@@ -1753,7 +1868,13 @@ function Runtime.Safe(label,fn,...)
 
 	if not ok then
 		local errStr = tostring(result)
-		Env.PushDiagnostic(key, errStr)
+  if Env.Studio57 and not Env.Testing then
+   local trace=Env.Studio57.tracebacks or {}
+   Env.Studio57.tracebacks=trace
+   if #trace>=12 then table.remove(trace,1) end
+   table.insert(trace,{label=key,trace=errStr:sub(1,3000)})
+  end
+  Env.PushDiagnostic(key, errStr)
 		Runtime.Log("ERROR", key .. ": " .. errStr)
 		warn("[GamePro] "..key..": "..errStr)
 		local nowWall = os.time()
@@ -1934,7 +2055,7 @@ do
 		return false
 	end
 	function Env.GetHeartbeatJobs()
-		return jobs
+		return table.clone(jobs)
 	end
 	local function run(job, elapsed)
 		job.started=os.clock()
@@ -2049,7 +2170,7 @@ local DragController = {Active = nil}
 function DragController.Start(input, onMove)
 	if not State.Running or not input or type(onMove)~="function" or DragController.Active then return false end
 	local kind = input.UserInputType
-	if kind ~= Enum.UserInputType.MouseButton1 then return false end
+	if kind ~= Enum.UserInputType.MouseButton1 and kind ~= Enum.UserInputType.Touch then return false end
 	DragController.Active = {Input = input, Kind = kind, OnMove = onMove}
 	Env.UserProfileTouched = true
 	local ok=Runtime.Safe("Drag start",onMove,input)
@@ -2212,7 +2333,7 @@ function Runtime.ApplyKeybinds(decoded, dryRun)
 			end
 		end
 		-- Old profiles stored RightShift as a duplicate of the built-in menu shortcut.
-		local legacyMenu=entry.kind=="action" and item.Name=="Menu" and code==Enum.KeyCode.RightShift
+		local legacyMenu=entry.kind=="action" and string.lower(tostring(item.Name or entry.key or ""))=="menu" and code==Enum.KeyCode.RightShift
 		if legacyMenu then code=nil valid=true end
 		if code and (reserved[code] or used[Runtime.BindingName(code,mod)]) then valid=false code=nil end
 		if not valid then errors+=1 warn("[GamePro] Invalid or duplicate keybind:",entry.key) code=nil end
@@ -2358,7 +2479,8 @@ local function refreshCharCache(char)
 	end
 	if Env.CachedChar then applyBodyMaterial(false) end
 	restoreNoclipCollision()
-	Env.CachedChar, Env.CachedHum, Env.CachedRoot = char, nil, nil
+	Env.Modules571.Cache.status="loading"
+ Env.CachedChar, Env.CachedHum, Env.CachedRoot = char, nil, nil
 	Env.CachedParts = {}
 	Env.OriginalHumanoid = nil
 	table.clear(Env.OrigPartMaterials)
@@ -2371,8 +2493,8 @@ local function refreshCharCache(char)
 	end
 	local function missing(name)
 		if not current() then return end
-		Env.CachedChar, Env.CachedHum, Env.CachedRoot = nil, nil, nil
-		Env.PushDiagnostic("CharCache", name .. " fehlt nach 5 Sekunden.")
+		Env.Modules571.Cache.status="partial"
+  Env.PushDiagnostic("CharCache", name .. " fehlt nach 5 Sekunden.")
 		-- Nur bei spaet eintreffenden Teilen erneut versuchen, ohne Polling.
 		local waiting
 		waiting = char.ChildAdded:Connect(function(child)
@@ -2383,7 +2505,6 @@ local function refreshCharCache(char)
 			end
 		end)
 		table.insert(Env.CharConns, waiting)
-		Env.CachedChar = char
 	end
 	local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
 	if not current() then return end
@@ -2393,6 +2514,7 @@ local function refreshCharCache(char)
 	if not root or not root:IsA("BasePart") then missing("HumanoidRootPart") return end
 	if hum.Parent ~= char then task.defer(function() if current() then refreshCharCache(char) end end) return end
 	Env.CachedHum, Env.CachedRoot = hum, root
+ Env.Modules571.Cache.status="ready"
 	if hum then
 		Env.OriginalHumanoid = {
 			WalkSpeed = hum.WalkSpeed, JumpPower = hum.JumpPower,
@@ -2522,7 +2644,8 @@ TrackConn(player.CharacterRemoving:Connect(function(char)
 	end
 	applyBodyMaterial(false)
 	restoreNoclipCollision()
-	Env.CachedChar, Env.CachedHum, Env.CachedRoot = nil, nil, nil
+	Env.Modules571.Cache.status="empty"
+ Env.CachedChar, Env.CachedHum, Env.CachedRoot = nil, nil, nil
 	Env.OriginalHumanoid = nil
 	Env.HeightOverride = nil
 	Env.LastSafeCFrame = nil
@@ -2710,6 +2833,7 @@ Env.UpdateWeaponScale=UpdateWeaponScale
 local function CleanupAll()
 	if Env.CleanedUp or Env.CleaningUp then return false end
 	Env.CleaningUp = true
+ Env.SetWidgetListenersEnabled(false) table.clear(Env.WidgetChangeListeners)
 	if Env.Studio57 and Env.Studio57.stop then pcall(Env.Studio57.stop) end
 	State.Running = false
 	if GP.ListUI then pcall(GP.ListUI.Destroy) GP.ListUI = nil end
@@ -2994,7 +3118,7 @@ __BUNDLE_MODULES["ui/setup"] = function(GP)
 		local guiParent = (GP.Exec and GP.Exec.GetGuiParent(playerGui)) or playerGui
 		local cleanContainers = (guiParent ~= playerGui) and {guiParent, playerGui} or {guiParent}
 		for _, container in ipairs(cleanContainers) do
-			for _, oldName in ipairs({"TestGameProV14", "GameProSuiteV16", "GameProSuiteV17", "GameProSuiteV17_1", "GameProSuiteV18", "GameProSuiteV19", "GameProSuiteV20", "GameProSuiteV37_1", "GameProSuiteV37_2", "GameProSuiteV38_0", "GameProSuiteV38_1", "GameProSuiteV38_2", "GameProSuiteV38_3", "GameProSuiteV38_4", "GameProSuiteV38_5", "GameProSuiteV38_6", "GameProSuiteV39_0", "GameProSuiteV39_1", "GameProSuiteV39_2", "GameProSuiteV40_0", "GameProSuiteV40_1", "GameProSuiteV41_0", "GameProSuiteV42_0", "GameProSuiteV42_1", "GameProSuiteV42_2", "GameProSuiteV42_3", "GameProSuiteV42_4", "GameProSuiteV42_5", "GameProSuiteV42_6", "GameProSuiteV42_7", "GameProSuiteV43_0", "GameProSuiteV43_1", "GameProSuiteV43_2", "GameProSuiteV43_3", "GameProSuiteV43_4", "GameProSuiteV43_5", "GameProSuiteV44_0", "GameProSuiteV45_0", "GameProSuiteV46_0", "GameProSuiteV46_8", "GameProSuiteV47_0", "GameProSuiteV53_0", "GameProSuiteV54_0", "GameProSuiteV54_1", "GameProSuiteV54_2", "GameProSuiteV54_3", "GameProSuiteV54_4", "GameProSuiteV54_5", "GameProSuiteV54_6", "GameProSuiteV55_0", "GameProSuiteV56_0", "GameProSuiteV56_1", Version.GuiName}) do
+			for _, oldName in ipairs({"TestGameProV14", "GameProSuiteV16", "GameProSuiteV17", "GameProSuiteV17_1", "GameProSuiteV18", "GameProSuiteV19", "GameProSuiteV20", "GameProSuiteV37_1", "GameProSuiteV37_2", "GameProSuiteV38_0", "GameProSuiteV38_1", "GameProSuiteV38_2", "GameProSuiteV38_3", "GameProSuiteV38_4", "GameProSuiteV38_5", "GameProSuiteV38_6", "GameProSuiteV39_0", "GameProSuiteV39_1", "GameProSuiteV39_2", "GameProSuiteV40_0", "GameProSuiteV40_1", "GameProSuiteV41_0", "GameProSuiteV42_0", "GameProSuiteV42_1", "GameProSuiteV42_2", "GameProSuiteV42_3", "GameProSuiteV42_4", "GameProSuiteV42_5", "GameProSuiteV42_6", "GameProSuiteV42_7", "GameProSuiteV43_0", "GameProSuiteV43_1", "GameProSuiteV43_2", "GameProSuiteV43_3", "GameProSuiteV43_4", "GameProSuiteV43_5", "GameProSuiteV44_0", "GameProSuiteV45_0", "GameProSuiteV46_0", "GameProSuiteV46_8", "GameProSuiteV47_0", "GameProSuiteV53_0", "GameProSuiteV54_0", "GameProSuiteV54_1", "GameProSuiteV54_2", "GameProSuiteV54_3", "GameProSuiteV54_4", "GameProSuiteV54_5", "GameProSuiteV54_6", "GameProSuiteV55_0", "GameProSuiteV56_0", "GameProSuiteV56_1", "GameProSuiteV57_0", Version.GuiName}) do
 				local oldGui = container:FindFirstChild(oldName)
 				if oldGui then
 					local shutdown = oldGui:FindFirstChild("GameProShutdown")
@@ -11210,16 +11334,39 @@ __BUNDLE_MODULES["config/manager"] = function(GP)
 				Env.ProfileSaveState = prevState or "saved"
 				return false, "missing_profile_data"
 			end
-			Env.ProfileApplyGeneration += 1
-			local okApply = ApplySerializedConfig(rawData)
+			local fs=fsOverride or GP.Exec
+   if fs==GP.Exec and fs.HasFS and not fs.TestIsolationActive and not Env.Testing then
+    local file=Env.GetProfileFilePath(cfg,fs)
+    local valid,decoded=pcall(Svc.Http.JSONDecode,Svc.Http,rawData)
+    local checksum=fs.LoadFile(file..".sha256")
+    local disk=fs.LoadFile(file)
+    local mismatch=rawData==disk and type(checksum)=="string" and checksum~="" and checksum~=Runtime.SHA256(rawData)
+    if mismatch or not valid or type(decoded)~="table" then
+     local recovered=false
+     for gen=0,3 do
+      local bak=fs.LoadFile(Env.GetProfileBackupPath(file,fs,gen))
+      if type(bak)=="string" then
+       local good,data=pcall(Svc.Http.JSONDecode,Svc.Http,bak)
+       if good and Env.ValidateProfileStructure(data) then
+        rawData=bak recovered=true break
+       end
+      end
+     end
+     if not recovered then Env.ProfileSaveState=prevState return false,"profile_corrupt" end
+     Runtime.Log("WARN","Using verified profile backup; original retained.")
+    end
+   end
+   Env.ProfileApplyGeneration += 1
+   local okApply = ApplySerializedConfig(rawData)
 			if not okApply then
 				Env.SelectedConfigIdx = prevSel
 				Env.ProfileSaveState = prevState or "saved"
 				return false, "apply_failed"
 			end
-			Env.SelectedConfigIdx = idx
-			Env.ActiveConfigId = cfg.Id
-			Env.MarkProfileDirty(false, "saved")
+			cfg.Data=rawData
+   Env.SelectedConfigIdx = idx
+   Env.ActiveConfigId = cfg.Id
+   Env.MarkProfileDirty(false, "saved")
 			if Env.BootstrapCompleted and GP.Exec and GP.Exec.HasFS then Env.AutoSaveUnlocked = true end
 			if Env.ProfileBaseline then Env.ProfileBaseline(rawData) end
 			syncAllProfileUIs()
@@ -12076,7 +12223,7 @@ __BUNDLE_MODULES["config/manager"] = function(GP)
 				if not isTest then Runtime.Log("WARN", "Profil-Speicherung fehlgeschlagen: " .. path) end
 				return false, "write_failed"
 			end
-			if not isTest then Env.LastProfileSaveTime = os.date("%H:%M:%S") end
+   if not isTest then Env.LastProfileSaveTime = os.date("%H:%M:%S") end
 			return true, "ok"
 		end
 		Env.FormatDualSaveStatus = function(serverOk, localOk, hasLocal)
@@ -25341,7 +25488,7 @@ local function clearOwned() for o in pairs(X.owned) do pcall(o.Destroy,o) end ta
 local function encode(a) return http:JSONEncode(a) end
 local function copy(a) return http:JSONDecode(encode(a)) end
 local function clamp(v,l,h) return math.clamp(v,l,h) end
-local defaults={en=false,smart=true,afk=true,background=true,target=60,budget=2,drop=45,theme=1,font=1,compact=false,motion=true,fold=false,gradient="",round=9,alpha={},scale={},pos={},icons={},order={1,2,3,4,5,6,7,8,9,10},dnd=false,mute="",tone=false,duration=5,max=3,right=true,tests=false,overlay=false,qwertz=true,keys={Quick="F3",Center="F4",Stop="Ctrl+F8"},route={},speed=45,seconds=4,shake=0,roll=0,loop=false,mark=5,aspect=1,weather=1,brightness=2,contrast=0,saturation=0,temperature=0,bloom=.2,rays=.05,density=.25,focus=40,depth=0,blur=0,shadow=true,cycle=false,clock=14}
+local defaults={hud={},customBg="",customAccent="",en=false,smart=true,afk=true,background=true,target=60,budget=2,drop=45,theme=1,font=1,compact=false,motion=true,fold=false,gradient="",round=9,alpha={},scale={},pos={},icons={},order={1,2,3,4,5,6,7,8,9,10},dnd=false,mute="",tone=false,duration=5,max=3,right=true,tests=false,overlay=false,qwertz=true,keys={Quick="F3",Center="F4",Stop="Ctrl+F8"},route={},speed=45,seconds=4,shake=0,roll=0,loop=false,mark=5,aspect=1,weather=1,brightness=2,contrast=0,saturation=0,temperature=0,bloom=.2,rays=.05,density=.25,focus=40,depth=0,blur=0,shadow=true,cycle=false,clock=14}
 local ranges={target={15,240},budget={.1,10},drop={10,500},theme={1,12},font={1,4},round={0,24},duration={1,20},max={1,8},speed={1,250},seconds={.25,30},shake={0,2},roll={-180,180},mark={1,60},aspect={1,4},weather={1,9},brightness={0,8},contrast={-1,1},saturation={-1,1},temperature={-100,100},bloom={0,3},rays={0,1},density={0,1},focus={1,500},depth={0,1},blur={0,40},clock={0,24}}
 local function clean(a)
  local b=copy(defaults)
@@ -25368,15 +25515,33 @@ local function clean(a)
  for _,row in ipairs(type(a.route)=="table" and a.route or {}) do
   if type(row)=="table" and #row==12 then local ok=true for i=1,12 do if not R.Finite(row[i]) then ok=false end end if ok then add(b.route,row,300) end end
  end
+ if type(a.hud)=="table" then b.hud=a.hud end
  return b
 end
-local path="GamePro/studio57.json"
+local path="GamePro/studio571_"..tostring(GP.player.UserId)..".json"
 local db={profiles={},history={},auto={},bench={},layouts={}}
 local writable=F and F.HasFS
 if writable then
+ local function readStudio(raw)
+  local ok,t=pcall(http.JSONDecode,http,raw)
+  if not ok or type(t)~="table" then return false end
+  if t.sha256 then
+   if type(t.data)~="string" or R.SHA256(t.data)~=t.sha256 then return false end
+   return pcall(http.JSONDecode,http,t.data)
+  end
+  return type(t.profiles)=="table",t
+ end
  local raw,st=F.ReadChecked(F,path)
- if raw then
-  local ok,d=pcall(http.JSONDecode,http,raw)
+ if st=="NOT_FOUND" then raw,st=F.ReadChecked(F,"GamePro/studio57.json") end
+ if raw or st=="EMPTY_FILE" then
+  local ok,d=readStudio(raw)
+  if not ok then
+   local prior=F.ReadChecked(F,path..".bak")
+   ok,d=readStudio(prior)
+   if ok and raw then writable=F.WriteVerified(F,path..".corrupt",raw) end
+   X.repaired=ok
+  end
+  if ok and not X.repaired then X.lastGood=raw end
   if ok and type(d)=="table" then
    for k in pairs(db) do if type(d[k])=="table" then db[k]=d[k] end end
    db.current=d.current
@@ -25385,13 +25550,28 @@ if writable then
 end
 local place=tostring(game.PlaceId)
 local auto=db.profiles[db.auto[place]]
+for name,p in pairs(db.profiles) do
+ if type(p)~="table" or type(p.data)~="table" then db.profiles[name]=nil end
+end
 local c=clean(type(auto)=="table" and auto.data or db.current)
 local function tr(de,en) if c.en then return en end return de end
 local function save()
+ if X.captureHUD then X.captureHUD() end
  db.current=copy(c)
  if writable and not F.TestIsolationActive then
-  local ok,done=pcall(F.WriteVerified,F,path,encode(db))
-  if not ok or not done then writable=false warn("V57: session only") end
+  if X.writing then X.pending=true return end
+  X.writing=true
+  local ok,done=pcall(function()
+   local data=encode(db)
+   local raw=encode({sha256=R.SHA256(data),data=data})
+   if X.lastGood==raw then return true end
+   if X.lastGood and not F.WriteVerified(F,path..".bak",X.lastGood) then return false end
+   if not F.WriteVerified(F,path,raw) then return false end
+   X.lastGood=raw return true
+  end)
+  X.writing=false
+  if not ok or not done then warn("V57.1: save failed") X.unsaved=true else X.unsaved=false end
+  if X.pending then X.pending=false task.defer(save) end
  end
 end
 local function backup(reason)
@@ -25399,7 +25579,7 @@ local function backup(reason)
  save()
 end
 local windows={}
-local function report(title,body) for id,w in pairs(windows) do w.panel:Destroy() windows[id]=nil end E.TryShowText("GamePro 57  /  "..title,tostring(body)) end
+local function report(title,body) for id,w in pairs(windows) do w.panel:Destroy() windows[id]=nil end E.TryShowText("GamePro 57.1  /  "..title,tostring(body)) end
 local function notify(msg,level) GP.Notify("Studio 57",msg,level or "Info") end
 local function cam() return workspace.CurrentCamera end
 local function cell(p) return math.floor(p.X/64)..","..math.floor(p.Z/64) end
@@ -25501,7 +25681,9 @@ local function environment()
   w.emitter=make("ParticleEmitter",w.part,{Texture="rbxasset://textures/particles/sparkles_main.dds",Rate=220,Speed=NumberRange.new(snow and 10 or 50),Lifetime=NumberRange.new(snow and 5 or 1.4),EmissionDirection=Enum.NormalId.Bottom,Acceleration=Vector3.new(sand and 65 or 3,-4,0),Size=NumberSequence.new(sand and 1 or .26),Color=ColorSequence.new(sand and Color3.fromRGB(240,185,110) or Color3.new(1,1,1)),Squash=NumberSequence.new((snow or sand) and 0 or -2)})
  end
 end
+X.requires={record="camera",mark="camera",cycle="world"}
 local function stopCamera()
+ X.record=false X.mark=false
  local a=X.camera
  if a then
   X.camera=nil
@@ -25516,6 +25698,14 @@ local function startCamera(mode)
  if S.Freecam then return notify("FreeCam → OFF","Warn") end
  X.camera={obj=o,kind=o.CameraType,cf=o.CFrame,fov=o.FieldOfView,base=o.CFrame,elapsed=0,mode=mode,center=X.selected and X.selected.Position or o.CFrame.Position+o.CFrame.LookVector*25}
  o.CameraType=Enum.CameraType.Scriptable
+end
+local function setFeature(key,on)
+ local parent=X.requires[key]
+ if on and parent=="camera" and not X.camera then startCamera("Free") end
+ if on and parent=="world" and not X.world then environment() end
+ if on and parent and not X[parent] then return false end
+ if key=="cycle" then c.cycle=on else X[key]=on end
+ return true
 end
 local function motion(dt)
  local w=X.world
@@ -25624,6 +25814,8 @@ local function cache(o,t) if o and o.Parent and o.Text~=t then o.Text=t end end
 local function round(o) make("UICorner",o,{CornerRadius=UDim.new(0,c.round)}) end
 local function palette()
  local p=themes[c.theme] local bg,ac=Color3.fromHex(p[2]),Color3.fromHex(p[3])
+ if c.customBg:match("^%x%x%x%x%x%x$") then bg=Color3.fromHex(c.customBg) end
+ if c.customAccent:match("^%x%x%x%x%x%x$") then ac=Color3.fromHex(c.customAccent) end
  local fg=(c.theme==3 or c.theme==5) and Color3.fromHex("142039") or Color3.fromHex("EDF4FF")
  return bg,ac,fg,bg:Lerp(fg,.085)
 end
@@ -25654,6 +25846,10 @@ local function notice(title,msg,level)
  add(X.notes,item,100)
  local high=level=="Alert" or level=="Warn" or level=="Error"
  if (c.dnd and not high) or (c.mute~="" and title:lower():find(c.mute:lower(),1,true)) then return end
+ X.rate=X.rate or {}
+ while X.rate[1] and now-X.rate[1]>=1 do table.remove(X.rate,1) end
+ if #X.rate>=4 then return end
+ table.insert(X.rate,now)
  if #visibleNotes>=c.max then
   local i=1 for j,t in ipairs(visibleNotes) do if not t.high then i=j break end end
   if visibleNotes[i].high and not high then return end
@@ -25706,7 +25902,7 @@ local function health()
  return encode({version=GP.Version.Full,issues=issues,testObjects=count,heartbeatErrors=X.faults,diagnostics=E.Diagnostics})
 end
 local function apply(a)
- backup("Restore") reset() c=clean(a) save() redraw()
+ backup("Restore") reset() c=clean(a) if X.restoreHUD then X.restoreHUD() end save() redraw()
 end
 local function getProfile(n) return assert(type(db.profiles[n])=="table" and db.profiles[n],"Profil / Profile?") end
 local function storeProfile(n,p)
@@ -25733,12 +25929,184 @@ local presetNames={"Realistic","Cinematic","Cyberpunk","Horror","Dreamy","Retro"
 local presets={{14,2,.1,.1,5,.2},{17,2,.22,-.2,15,.4},{22,3,.38,.8,-55,1.3},{1,.5,.5,-.65,-35,.05},{15,3,-.2,.25,15,1.4},{16,2,.1,-.3,50,.5},{12,2,.3,-1,0,.1},{17.7,2,.15,.25,65,.4},{11,3,.05,-.3,-45,.45},{13,3,.15,.55,15,.6},{14,2,0,0,0,0}}
 local weather={"Klar|Clear","Regen|Rain","Schnee|Snow","Gewitter|Storm","Sandsturm|Sandstorm","Nebel|Fog","Wolken|Clouds","Morgen|Dawn","Abend|Sunset"}
 local function lang(s) local a,b=s:match("^(.-)|(.+)$") if a then return tr(a,b) end return s end
+-- Optional project integrations are provided by the project owner. No dynamic source loading.
+local aux={events={},timers={},last={},plugins={},count=0,reminded=os.clock(),sent={},bridge=false}
+X.extensions=aux
+function X.audit(w)
+ if type(w)~="table" or not w.Get or E.Testing then return end
+ local ok,v=pcall(w.Get)
+ if not ok then return end
+ local key=tostring(w.ConfigKey or w.Label or w.Kind)
+ local value=type(v)=="string" and (w.Kind=="dropdown" and v or "[text]") or tostring(v)
+ local old=aux.last[key]
+ if old==value then return end
+ aux.last[key]=value
+ add(aux.events,os.date("%X").." · "..tostring(GP.player.UserId).." · "..key.."  "..tostring(old or "?").." → "..value,250)
+ aux.count+=1
+ if type(v)=="boolean" then
+  local t=aux.timers[key] or {total=0}
+  if v and not t.start then t.start=os.clock()
+  elseif not v and t.start then t.total+=os.clock()-t.start t.start=nil end
+  aux.timers[key]=t
+ end
+end
+local function summary()
+ local stats=GP.player:FindFirstChild("leaderstats")
+ local function get(n)
+  local o=stats and stats:FindFirstChild(n)
+  if o and (o:IsA("IntValue") or o:IsA("NumberValue")) then return o.Value end
+ end
+ local k,d,h,t=get("Kills"),get("Deaths"),get("Hits"),get("Shots")
+ local rows={"K/D  "..(k and d and d>0 and string.format("%.2f",k/d) or "—"),"Hits / Shots  "..(h and t and t>0 and string.format("%.1f%%",100*h/t) or "—")}
+ for key,q in pairs(aux.timers) do table.insert(rows,key.."  "..string.format("%.1f s",q.total+(q.start and os.clock()-q.start or 0))) end
+ report("Session",table.concat(rows,"\n"))
+end
+local function captureHUD()
+ local t={}
+ for k,w in pairs(E.V52 and E.V52.HUDWidgets or {}) do
+  if w.Frame and w.Frame.Parent then
+   local p=w.Frame.Position local a=w.Frame.AnchorPoint
+   t[k]={p.X.Scale,p.X.Offset,p.Y.Scale,p.Y.Offset,a.X,a.Y}
+  end
+ end
+ c.hud=t
+end
+local function restoreHUD()
+ for k,r in pairs(c.hud or {}) do
+  local w=E.V52 and E.V52.HUDWidgets and E.V52.HUDWidgets[k]
+  if w and w.Frame and type(r)=="table" and #r==6 then
+   local ok=true for i=1,6 do if not R.Finite(r[i]) then ok=false end end
+   if ok then w.Frame.AnchorPoint=Vector2.new(clamp(r[5],0,1),clamp(r[6],0,1)) w.Frame.Position=UDim2.new(clamp(r[1],0,1),clamp(r[2],-4000,4000),clamp(r[3],0,1),clamp(r[4],-4000,4000)) end
+  end
+ end
+end
+X.captureHUD=captureHUD X.restoreHUD=restoreHUD
+local function compare(n)
+ local a=clean(getProfile(n).data)
+ local rows={}
+ for k,v in pairs(c) do
+  local current=encode({v}) local saved=encode({a[k]})
+  if current~=saved then table.insert(rows,k.."  "..current:sub(1,100).." → "..saved:sub(1,100)) end
+ end
+ table.sort(rows)
+ report("Δ  "..n,#rows>0 and table.concat(rows,"\n") or "=")
+end
+local function restartPlugin(name)
+ local folder=game:GetService("ReplicatedStorage"):FindFirstChild("GameProStudioPlugins")
+ local o=folder and folder:FindFirstChild(name)
+ assert(o and o:IsA("ModuleScript"),"GameProStudioPlugins / ModuleScript?")
+ local previous=aux.plugins[name]
+ if previous then previous.stop() previous.module:Destroy() aux.plugins[name]=nil end
+ local clone=o:Clone()
+ local ok,stop=pcall(function()
+  local init=require(clone)
+  assert(type(init)=="function","Plugin init?")
+  return init({version=GP.Version.Full,notify=notify,metrics=info,profile=copy(c),listen=E.OnWidgetChanged})
+ end)
+ if not ok or type(stop)~="function" or X.dead then
+  if ok and type(stop)=="function" then pcall(stop) end
+  clone:Destroy() error("Plugin: "..tostring(stop))
+ end
+ aux.plugins[name]={stop=stop,module=clone}
+end
+function aux.stop()
+ for _,p in pairs(aux.plugins) do pcall(p.stop) p.module:Destroy() end table.clear(aux.plugins)
+end
+local function bridge(action)
+ assert(aux.bridge and not F.TestIsolationActive and not E.Testing,"Opt-in?")
+ local adapter=game:GetService("ReplicatedStorage"):FindFirstChild("GameProStudioBridge")
+ assert(adapter and adapter:IsA("ModuleScript"),"GameProStudioBridge?")
+ local api=require(adapter)
+ assert(type(api)=="table" and type(api[action])=="function",action.."?")
+ local payload={version=GP.Version.Full}
+ if action=="backup" then payload.settings=copy(c)
+ elseif action=="crash" then payload.errors=copy(X.faults) payload.tracebacks=copy(X.tracebacks or {}) payload.previousCrash=E.PreviousCrashSession~=nil end
+ local response=api[action](payload)
+ if X.dead then return end
+ if action=="pull" then
+  assert(type(response)=="table" and type(response.settings)=="table","Settings?")
+  local id="Remote "..os.date("%H%M%S")
+  storeProfile(id,{data=clean(response.settings)}) X.slot=id compare(id)
+ elseif action=="update" then report("Version",GP.Version.Full.." → "..tostring(response))
+ else notify(tostring(response)) end
+end
+local docs={
+ {"F3 / F4","Ctrl+F3: Hotkeys aktivieren. Esc: Screenshot verlassen.","Ctrl+F3 restores shortcuts. Esc leaves screenshot mode."},
+ {"Kamera / Camera","WASD, Q/E und Pfeile. Mindestens zwei Keyframes setzen.","Use WASD, Q/E and arrow keys. Add at least two keyframes."},
+ {"Profile","Δ vergleicht vor dem Laden. RAM bedeutet temporäre Speicherung.","Use Δ before loading. RAM means session storage."},
+ {"Performance","L0–4 drosselt Nebenaufgaben. Die Heatmap zeigt Kamerazellen in ms.","L0–4 throttles background tasks. Heatmap shows camera cells in ms."},
+ {"Sync / Webhook","Nur mit eigenem Serveradapter. Token und Zieladressen bleiben serverseitig.","Requires your own adapter. Keep tokens and destinations server-side."},
+ {"Plugin","ReplicatedStorage/GameProStudioPlugins: ModuleScript mit init(context) und Stop-Rückgabe.","ModuleScript under ReplicatedStorage/GameProStudioPlugins. Return init(context) returning a stop function."},
+ {"Tasten / Keys","Ctrl+K, Double:F6, Hold:F7, MouseButton2/3. Ctrl+F3 setzt Hotkeys fort.","Ctrl+K, Double:F6, Hold:F7, MouseButton2/3. Ctrl+F3 resumes keys."}}
+local function documentation()
+ local rows={}
+ for _,v in ipairs(docs) do
+  local line=v[1].."  ·  "..tr(v[2],v[3])
+  if line:lower():find((X.searchDoc or ""):lower(),1,true) then table.insert(rows,line) end
+ end
+ report("Guide",table.concat(rows,"\n\n"))
+end
+local function stylePreset(n)
+ backup(n)
+ if n=="Safe" then E.EnforceSafeMode(true) c.smart=true c.dnd=false c.target=45
+ elseif n=="Dev" then c.dnd=false c.overlay=true c.smart=true E.ProfilerEnabled=true
+ elseif n=="Stealth" then c.overlay=false c.motion=false c.dnd=true c.compact=true
+ else c.smart=true c.target=120 c.compact=true c.motion=false c.overlay=false end
+ save() redraw()
+end
+local function themeSave()
+ assert(writable and not F.TestIsolationActive,"RAM")
+ local data=encode({bg=c.customBg,accent=c.customAccent,gradient=c.gradient,font=c.font,round=c.round})
+ local dir=F.RootFolder.."/themes"
+ if F.makefolder then pcall(F.makefolder,dir) end
+ local ok=F.WriteVerified(F,dir.."/studio_"..tostring(GP.player.UserId)..".json",data)
+ assert(ok,"themes/")
+ save()
+end
+local function themeLoad()
+ assert(writable and not F.TestIsolationActive,"RAM")
+ local raw=F.ReadChecked(F,F.RootFolder.."/themes/studio_"..tostring(GP.player.UserId)..".json")
+ assert(raw,"themes/")
+ local t=http:JSONDecode(raw)
+ assert(type(t)=="table","Theme?")
+ backup("Theme")
+ local a=clean({customBg=t.bg,customAccent=t.accent,gradient=t.gradient,font=t.font,round=t.round})
+ c.customBg,c.customAccent,c.gradient,c.font,c.round=a.customBg,a.customAccent,a.gradient,a.font,a.round
+ save() redraw()
+end
+local function resetLayer()
+ backup("Reload")
+ reset() aux.stop()
+ close("F3") close("F4")
+ restoreHUD() open("F3",1)
+end
+local function chart(w,parent,y,width,ac)
+ local ring=E.FrameRing local bars={}
+ if not ring then return y end
+ local n=48
+ for i=1,n do
+  local b=rect(parent,(i-1)*width/n,y,math.max(1,width/n-2),2,ac)
+  bars[i]=b
+ end
+ w.plot=function()
+  for i,b in ipairs(bars) do
+   local dt=ring.Buf[(ring.Head-n+i-1)%ring.Capacity+1] or 0
+   local h=clamp(dt*1000,1,65)
+   b.Position=UDim2.fromOffset((i-1)*width/n,y+65-h)
+   b.Size=UDim2.fromOffset(math.max(1,width/n-2),h)
+   b.BackgroundColor3=dt*1000>c.drop and Color3.fromHex("FF815F") or ac
+  end
+ end
+ w.plot()
+ return y+76
+end
+
 local categories={
  [2]="smart afk background target budget drop",
  [3]="tests",[5]="route speed seconds shake roll loop mark aspect",
  [6]="weather brightness contrast saturation temperature bloom rays density focus depth blur shadow cycle clock",
  [8]="keys overlay qwertz",[9]="dnd mute tone duration max right",
- [10]="theme font compact motion fold gradient round alpha scale pos icons order"}
+ [10]="theme font customBg customAccent compact motion fold gradient round alpha scale pos icons order"}
 local function subset(target,source,tab)
  for k in categories[tab]:gmatch("%S+") do target[k]=source[k] end
 end
@@ -25773,17 +26141,21 @@ local function pages(w)
   btn("F4  ·  Performance Center",function() open("F4",2) end)
   btn("Hauptmenü|Main menu",function() E.SetMenuVisible(not U.mainContainer.Visible) end)
   btn("DE  /  EN",function() c.en=not c.en redraw() end)
+  textField("searchDoc","Hilfe suchen|Search guide","")
+  btn("Dokumentation|Documentation",documentation)
+  for _,preset in ipairs({"Safe","Dev","PvP","Stealth"}) do btn("Studio • "..preset,function() stylePreset(preset) end) end
   btn("Hilfe|Help",function()
    report("Studio 57",tr("F3 / F4 öffnen die Fenster. Strg+F3 aktiviert Tasten wieder. Ziehe die Titelleiste zum Andocken, Kategorien zum Sortieren. Unten stehen Zoom und Transparenz. RAM = nur Sitzung. Profilmanager und Auto-Backup betreffen Studio 57. Kamera mit WASD, Q/E und Pfeilen. Esc beendet den Screenshot-Modus. Heatmap misst Kameraposition, 64 Studs pro Feld. Score = Anteil der Frames unter der Rucklergrenze. Fehlerzähler und Budget beziehen sich auf Heartbeat-Jobs.","F3 / F4 open panels. Ctrl+F3 restores shortcuts. Drag titles to dock and categories to reorder. Zoom and alpha are at the bottom. RAM = session only. Profiles and backups cover Studio 57. Camera uses WASD, Q/E and arrows. Esc exits capture mode. Heatmap uses camera position and 64-stud cells. Score = share of frames within threshold. Error counters and budget cover scheduled jobs."))
   end)
   btn("Sicherer Modus|Safe mode",function() E.EnforceSafeMode(true) end)
   btn("Studio zurücksetzen|Reset studio",reset)
-  btn("Speichern|Save",function() save() notify(writable and "OK" or "RAM") end)
+  btn("Speichern|Save",function() save() notify(writable and not X.unsaved and "OK" or "RAM") end)
   for _,i in ipairs(c.order) do if c.icons[tostring(i)] and c.icons[tostring(i)]~="" then btn(c.icons[tostring(i)].."  "..tr(unpack(names[i])),function() w.tab=i end) end end
   for n,p in pairs(db.profiles) do if type(p)=="table" and p.star then btn("★ "..n,function() apply(p.data) end) end end
  elseif tab==2 or tab==3 then
   w.live=label(parent,info(),0,y,width,110,ac) w.live.TextSize=13 w.live.TextXAlignment=Enum.TextXAlignment.Left y+=117
   if tab==2 then
+   y=chart(w,parent,y,width,ac)
    flag("smart","Smart Engine 2.0") flag("afk","AFK · 90s") flag("background","Hintergrund|Background")
    num("target","Ziel-FPS|Target FPS") num("budget","Budget ms") num("drop","Ruckler ms|Stutter ms")
    btn("Scanner  ·  5s",scanner)
@@ -25813,6 +26185,9 @@ local function pages(w)
    end
    btn("Ruckler|Stutters",function() report("Δt",table.concat(X.drops,"\n")) end)
   else
+   btn("Session • K/D",summary)
+   btn("Abhängigkeiten|Dependencies",function() report("Studio",encode(X.requires)) end)
+   btn("Audit",function() report("Audit",table.concat(aux.events,"\n")) end)
    btn("Systembericht|System report",function() report("Diagnostics",info().."\n"..health()) end)
    btn("Speicherverlauf|Memory history",function() report("Lua MB",encode(E.V56MemSnapshots or {})) end)
    btn("V57 Quick Test",check57)
@@ -25825,7 +26200,19 @@ local function pages(w)
   btn("Speichern|Save",function() local old=db.profiles[name()] storeProfile(name(),{data=c,note=X.memo,star=old and old.star}) end)
   btn("Reparieren|Repair",function() local p=copy(getProfile(name())) p.data=clean(p.data) storeProfile(name(),p) end)
   btn("Vorschau|Preview",function() report(name(),encode(getProfile(name()))) end)
+  btn("Δ  Aktuell / Profil|Δ  Current / profile",function() compare(name()) end)
   btn("Laden|Load",function() apply(getProfile(name()).data) end)
+  btn("Profil löschen|Delete profile",function()
+   local n=name() local p=getProfile(n) assert(not p.lock,"Locked")
+   close("F3") close("F4")
+   U.ConfirmDialog("Studio 57.1",tr("Profil löschen? ","Delete profile? ")..n,function()
+    if db.profiles[n]~=p or p.lock then return end
+    add(db.history,{time=os.date("%X"),reason=n,data=p.data},10)
+    db.profiles[n]=nil
+    for id,v in pairs(db.auto) do if v==n then db.auto[id]=nil end end
+    save()
+   end)
+  end)
   btn("A → B",function() storeProfile(X.other,getProfile(name())) end)
   btn("A ↔ B",function() local a,b=getProfile(name()).data,getProfile(X.other).data local diff={} for k,v in pairs(a) do if encode(v)~=encode(b[k]) then diff[k]={v,b[k]} end end report("Δ",encode(diff)) end)
   btn("★",function() local p=getProfile(name()) p.star=not p.star save() end)
@@ -25847,14 +26234,14 @@ local function pages(w)
   btn("+ Keyframe  ·  "..#c.route,function() add(c.route,{cam().CFrame:GetComponents()},300) end)
   btn("▶ Play",function() startCamera("Play") end)
   btn("↶ Keyframe",function() table.remove(c.route) end)
-  btn(X.record and "■ REC" or "● REC",function() X.record=not X.record X.recNext=0 end)
+  btn(X.record and "■ REC" or "● REC",function() setFeature("record",not X.record) X.recNext=0 end)
   flag("loop","Wiederholen|Loop")
   num("speed","Tempo|Speed") num("seconds","Sekunden|Seconds") num("roll","Roll °") num("shake","Shake")
   num("focus","Fokus|Focus") num("depth","DOF") num("blur","Motion blur")
   btn("FX →",environment)
   cycle("aspect","Format",{"Auto","16:9","21:9","32:9"})
   num("mark","Marker s")
-  btn("Marker  ·  "..#X.markers,function() X.mark=not X.mark X.nextMark=0 if not X.mark then report("Markers",table.concat(X.markers,"\n")) end end)
+  btn("Marker  ·  "..#X.markers,function() setFeature("mark",not X.mark) X.nextMark=0 if not X.mark then report("Markers",table.concat(X.markers,"\n")) end end)
   btn("Screenshot  ·  Esc",function() X.prevGui=U.gui.Enabled U.gui.Enabled=false X.shot=true
    if GP.ListUI and GP.ListUI.Refs and GP.ListUI.Refs.Gui then X.prevList=GP.ListUI.Refs.Gui X.listEnabled=X.prevList.Enabled X.prevList.Enabled=false end end)
   for _,v in ipairs({35,55,70,90}) do btn("FOV "..v,function() if not X.camera then startCamera("Free") end if X.camera then cam().FieldOfView=v end end) end
@@ -25862,8 +26249,8 @@ local function pages(w)
   btn("Route →",function() storeProfile(name(),{data=c}) end)
   btn("Route ←",function() backup("Route") c.route=clean(getProfile(name()).data).route end)
  elseif tab==6 then
-  btn("Vorschau|Preview",environment) btn("↶ Reset",resetWorld)
-  cycle("weather","Wetter|Weather",weather) flag("cycle","Tag / Nacht|Day / night") flag("shadow","Schatten|Shadows")
+  btn("Vorschau|Preview",environment) btn("↶ Reset",function() c.cycle=false resetWorld() end)
+  cycle("weather","Wetter|Weather",weather) btn((c.cycle and X.world and "● " or "○ ")..tr("Tag / Nacht","Day / night"),function() setFeature("cycle",not (c.cycle and X.world)) end) flag("shadow","Schatten|Shadows")
   for _,k in ipairs({"clock","brightness","contrast","saturation","temperature","bloom","rays","density","focus","depth","blur"}) do num(k) end
   for i,n in ipairs(presetNames) do btn(n,function() backup(n) c.clock,c.brightness,c.contrast,c.saturation,c.temperature,c.bloom=unpack(presets[i]) c.shadow=i~=11 c.weather=i==9 and 3 or 1 c.rays=i==11 and 0 or .05 c.depth=0 c.blur=0 environment() end) end
  elseif tab==7 then
@@ -25879,8 +26266,28 @@ local function pages(w)
   btn("Dummy × 10",function() for i=1,10 do if X.dead then break end dummy(false) task.wait(.25) end end)
   btn("Lighting",function() local a={} for _,o in ipairs(light:GetChildren()) do table.insert(a,o.ClassName.." • "..o.Name) end report("Lighting",table.concat(a,"\n")) end)
   btn("UI Inspector",inspectUI)
+  textField("plugin","ModuleScript","")
+  btn("Plugin • Start / Reload",function() restartPlugin(X.plugin) end)
+  btn("Plugins • Stop",aux.stop)
+  btn("Studio • Reload",resetLayer)
+  btn((aux.bridge and "● " or "○ ").."Server adapter • Opt-in",function() aux.bridge=not aux.bridge end)
+  for _,action in ipairs({"update","pull","backup","crash"}) do
+   btn("Server • "..action,function()
+    assert(aux.bridge,"Opt-in?")
+    close("F3") close("F4")
+    U.ConfirmDialog("Studio 57.1",action.." • "..tr("An eigenen Server übergeben?","Pass to your server?"),function() R.Safe("Bridge",bridge,action) end)
+   end)
+  end
   btn("Cleanup test",function() report("Cleanup",cleanupTest().."\n"..health()) end)
  elseif tab==8 then
+  btn("Belegte Tasten|Assigned keys",function()
+   local rows={conflicts()}
+   for k,v in pairs(c.keys) do table.insert(rows,k.." = "..v) end
+   for _,list in ipairs({E.CustomKeybinds or {},E.ExtraBindsList or {}}) do
+    for _,v in ipairs(list) do if v.Key then table.insert(rows,tostring(v.Label or v.Name).." = "..R.BindingLabel(v.Key,v.Modifier)) end end
+   end
+   report("Keys",table.concat(rows,"\n"))
+  end)
   flag("qwertz","QWERTZ") flag("overlay","Overlay")
   btn(X.suspended and "▶ Hotkeys" or "Ⅱ Hotkeys",function() X.suspended=not X.suspended end)
   textField("query","Suche|Search","")
@@ -25900,8 +26307,13 @@ local function pages(w)
   flag("compact","Kompakt|Compact") flag("motion","Animation")
   num("round","Radius")
   cycle("font","Font",{"Gotham","Source Sans","Roboto Mono","Ubuntu"})
+  for _,color in ipairs({"customBg","customAccent"}) do
+   field(color.." HEX",c[color],function(v) if v=="" or v:match("^%x%x%x%x%x%x$") then c[color]=v end return c[color] end)
+  end
+  btn("Theme → themes/",themeSave)
+  btn("Theme ← themes/",themeLoad)
   field("Gradient HEX",c.gradient,function(v) if v=="" or v:match("^%x%x%x%x%x%x$") then c.gradient=v end return c.gradient end)
-  for i,p in ipairs(themes) do btn((i==c.theme and "● " or "")..p[1],function() c.theme=i redraw() end) end
+  for i,p in ipairs(themes) do btn((i==c.theme and "● " or "")..p[1],function() c.theme=i c.customBg="" c.customAccent="" redraw() end) end
   for _,n in ipairs({"A","B","C"}) do
    btn("Layout "..n.." →",function() db.layouts[n]=copy({scale=c.scale,pos=c.pos,alpha=c.alpha,order=c.order}) save() end)
    btn("Layout "..n.." ←",function() local a=clean(assert(db.layouts[n])) c.scale,c.pos,c.alpha,c.order=a.scale,a.pos,a.alpha,a.order redraw() end)
@@ -25923,7 +26335,7 @@ draw=function(w)
  local bg,ac,fg,panel=palette()
  local prev=w.scroll and w.scroll.CanvasPosition or Vector2.zero
  local top=w.lastTab==w.tab and prev or Vector2.zero
- w.lastTab=w.tab w.live=nil
+ w.lastTab=w.tab w.live=nil w.plot=nil
  local p=w.panel p:ClearAllChildren()
  local slim=c.compact or w.id=="F3"
  local side=c.fold and 48 or (slim and 124 or 155)
@@ -25935,7 +26347,7 @@ draw=function(w)
  make("UIStroke",p,{Color=ac,Transparency=.58})
  local line=rect(p,14,49,width-28,2,Color3.new(1,1,1))
  w.gradient=make("UIGradient",line,{Color=ColorSequence.new(ac,c.gradient:match("^%x%x%x%x%x%x$") and Color3.fromHex(c.gradient) or panel)})
- local head=label(p,"GAMEPRO    /    57      "..w.id.."    ·    "..tr(unpack(names[w.tab])),49,6,width-104,37,ac)
+ local head=label(p,"GAMEPRO    /    57.1    "..w.id.."    ·    "..tr(unpack(names[w.tab])),49,6,width-104,37,ac)
  head.TextXAlignment=Enum.TextXAlignment.Left head.Active=true
  head.InputBegan:Connect(function(i) if i.UserInputType==Enum.UserInputType.MouseButton1 then X.drag={w=w,offset=input:GetMouseLocation()-p.AbsolutePosition} end end)
  local function button(t,x,y,size,fn,active)
@@ -26050,11 +26462,15 @@ local function update(dt)
  end
  for _,w in pairs(windows) do
   w.panel.Visible=not X.shot
+  if w.plot and not X.shot and X.focused then w.plot() end
   if cam() and w.viewport~=cam().ViewportSize then w.viewport=cam().ViewportSize fit(w) end
   if c.theme==12 and c.motion then w.gradient.Color=ColorSequence.new(Color3.fromHSV(now*.04%1,.52,1),Color3.fromHSV((now*.04+.23)%1,.68,1)) end
  end
  if second>=1 then
   second=0 tick()
+  if aux.count>=30 or (aux.count>0 and now-aux.reminded>=600) then
+   aux.count=0 aux.reminded=now notify(tr("Backup empfohlen","Backup recommended"))
+  end
   for _,w in pairs(windows) do if w.live and not X.shot then cache(w.live,info()) end end
   if now-lastBackup>120 then lastBackup=now if encode(db.current or {})~=encode(c) then backup("Auto") end end
  end
@@ -26073,9 +26489,10 @@ X.reset=reset
 function X.stop()
  if X.dead then return end X.dead=true
  for _,v in ipairs(X.links) do v:Disconnect() end
- pcall(reset) pcall(root.Destroy,root) pcall(save) E.Studio57=nil
+ pcall(aux.stop) pcall(reset) pcall(root.Destroy,root) pcall(save) E.Studio57=nil
 end
 link(root.Destroying,function() if not X.dead then X.stop() end end)
+restoreHUD()
 if E.PreviousCrashSession then E.EnforceSafeMode(true) end
 if c.tests then task.defer(function() R.Safe("V57/start",check57) end) end
 notify(tr("F3 Schnellzugriff  ·  F4 Leistung","F3 Quick access  ·  F4 Performance"))
