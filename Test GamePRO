@@ -35,7 +35,7 @@ local Version = {
 	Name = "GamePro",
 	Platform = "PC",
 	ProfileSchema = 7,
-	LegacyFolder = "GamePro_v45",
+	LegacyFolder = "GamePro_v55",
 	RootFolder = "GamePro",
 }
 Version.Tag = string.format("V%d", Version.Major)
