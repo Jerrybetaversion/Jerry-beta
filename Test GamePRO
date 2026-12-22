@@ -1,11 +1,12 @@
--- GamePro V56.1 | PC-Only All-in-One Executor Edition (Einzelne Lua-Datei)
+-- F3 Quick menu | F4 Performance | Ctrl+F3 Resume | Studio tools for authorized projects
+-- GamePro V57 | PC-Only All-in-One Executor Edition (Einzelne Lua-Datei)
 -- Alle 20 Module + lokale Server-Fallbacks + Executor-Dateispeicherung (writefile/readfile).
 -- Die Studio-Modellversion ist eine Alternative zu dieser Datei.
 -- Serverprofile und Testaktionen sind optional (Server-Datei bleibt aus Kompatibilitaetsgruenden bei GamePro_v45.server.lua).
 -- F2: Listen-Menue (GamePro List UI). Strg+L: Tastaturliste. Strg+K: Suche. M2/M3: rechte und mittlere Maustaste.
 -- Rechte Strg-Taste oder rechte Umschalt-Taste: Menue. Ende: Zuruecksetzen. Entf: Beenden.
 -- Optionale Dateifunktionen und Auto-Rejoin werden nur bei verfügbarer Schnittstelle angeboten.
--- Ausgabe: GamePro V56.1. Profilversion 7 liest auch die Versionen 2 bis 6 (automatische Migration aus GamePro_v45 nach GamePro/profiles).
+-- Ausgabe: GamePro V57. Profilversion 7 liest auch die Versionen 2 bis 6 (automatische Migration aus GamePro_v45 nach GamePro/profiles).
 -- Hinweis: Dieses Dev-Tool nutzt bewusst sichtbare GamePro*-Instanznamen in workspace, Lighting und PlayerGui.
 --      Anti-Cheat-Evasion durch Verschleierung/Randomisierung wird bewusst nicht eingebaut.
 -- Animationen benoetigen passende Rig-Typen und Asset-Berechtigungen.
@@ -25,12 +26,12 @@ type DevLogEntry = {Time: string, Severity: string, Message: string}
 -- Run as a LocalScript in an experience you own or are authorized to test.
 
 -- ============================================================================
--- GamePro V56.1 | Zentrale Versionsverwaltung, Start und Laufzeit
+-- GamePro V57 | Zentrale Versionsverwaltung, Start und Laufzeit
 -- ============================================================================
 
 local Version = {
-	Major = 56,
-	Minor = 1,
+	Major = 57,
+	Minor = 0,
 	Patch = 0,
 	Name = "GamePro",
 	Platform = "PC",
@@ -38,7 +39,7 @@ local Version = {
 	LegacyFolder = "GamePro_v45",
 	RootFolder = "GamePro",
 }
-Version.Tag = string.format("V%d.%d", Version.Major, Version.Minor)
+Version.Tag = string.format("V%d", Version.Major)
 Version.SemVer = string.format("%d.%d.%d", Version.Major, Version.Minor, Version.Patch)
 Version.Full = string.format("v%d.%d.%d-%s", Version.Major, Version.Minor, Version.Patch, Version.Platform)
 Version.Title = string.format("%s %s", Version.Name, Version.Tag)
@@ -1498,6 +1499,7 @@ function Env.PressBinding(w)
 	return ok
 end
 function Env.DisarmAllFeatures()
+	if Env.Studio57 and Env.Studio57.reset then pcall(Env.Studio57.reset) end
 	if Env.Disarming then return 0 end
 	Env.EndHolds()
 	if Env.StopRoute then Env.StopRoute() end
@@ -1749,20 +1751,6 @@ function Runtime.Safe(label,fn,...)
 		end
 	end
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 	if not ok then
 		local errStr = tostring(result)
 		Env.PushDiagnostic(key, errStr)
@@ -1885,9 +1873,6 @@ do
 				if interval>0 then limited+=1 end
 				local mode=job.paused and "Pause" or string.format("%.0f ms",interval*1000)
 
-
-
-
 				table.insert(lines,string.format("%-14s %-13s %s",job.name:sub(11),mode,job.busy and "*" or ""))
 			end
 		end
@@ -1938,28 +1923,6 @@ do
 		return table.concat(lines, "\n")
 	end
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 	function Env.PauseHeartbeatJob(name, paused)
 		local target = "Heartbeat/" .. tostring(name)
 		for _, job in ipairs(jobs) do
@@ -1974,8 +1937,10 @@ do
 		return jobs
 	end
 	local function run(job, elapsed)
-		Runtime.Safe(job.name, job.callback, elapsed)
-		job.busy = false
+		job.started=os.clock()
+  local ok,msg=Runtime.Safe(job.name, job.callback, elapsed)
+  job.busy=false
+  if Env.Studio57 and Env.Studio57.result then Env.Studio57.result(job,ok,msg) end
 	end
 	function Env.OnHeartbeat(name, callback, lowPeriod, minPeriod)
 		local job = {
@@ -2000,6 +1965,7 @@ do
 	TrackConn(Svc.Run.Heartbeat:Connect(function(dt)
 		if Env.GraphOn then Env.BeatPeak = math.max(Env.BeatPeak or 0, dt) end
 		dispatching = true
+  local dispatchAt=os.clock()
 		for i = 1, #jobs do
 			local job = jobs[i]
 			if not State.Running then break end
@@ -2007,7 +1973,8 @@ do
 				job.schedElapsed += dt
 				job.sinceLastRun += dt
 				local reqPeriod = Env.LowPower and math.max(job.period, job.minPeriod) or job.minPeriod
-				if not job.busy and (reqPeriod <= 0 or job.schedElapsed >= reqPeriod) then
+				if Env.Studio57 and Env.Studio57.period then reqPeriod=Env.Studio57.period(job,reqPeriod) end
+    if not job.busy and (reqPeriod <= 0 or job.schedElapsed >= reqPeriod) and (not Env.Studio57 or not Env.Studio57.allow or Env.Studio57.allow(job,(os.clock()-dispatchAt)*1000)) then
 					local callDt = job.sinceLastRun
 					job.sinceLastRun = 0
 					job.schedElapsed = (reqPeriod > 0) and math.min(job.schedElapsed - reqPeriod, reqPeriod) or 0
@@ -2024,33 +1991,6 @@ do
 			jobsDirty = false
 		end
 	end))
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 end
 function Env.TryShowText(...)
@@ -2770,6 +2710,7 @@ Env.UpdateWeaponScale=UpdateWeaponScale
 local function CleanupAll()
 	if Env.CleanedUp or Env.CleaningUp then return false end
 	Env.CleaningUp = true
+	if Env.Studio57 and Env.Studio57.stop then pcall(Env.Studio57.stop) end
 	State.Running = false
 	if GP.ListUI then pcall(GP.ListUI.Destroy) GP.ListUI = nil end
 	if Env.StopUtility then pcall(Env.StopUtility) end
@@ -3053,7 +2994,7 @@ __BUNDLE_MODULES["ui/setup"] = function(GP)
 		local guiParent = (GP.Exec and GP.Exec.GetGuiParent(playerGui)) or playerGui
 		local cleanContainers = (guiParent ~= playerGui) and {guiParent, playerGui} or {guiParent}
 		for _, container in ipairs(cleanContainers) do
-			for _, oldName in ipairs({"TestGameProV14", "GameProSuiteV16", "GameProSuiteV17", "GameProSuiteV17_1", "GameProSuiteV18", "GameProSuiteV19", "GameProSuiteV20", "GameProSuiteV37_1", "GameProSuiteV37_2", "GameProSuiteV38_0", "GameProSuiteV38_1", "GameProSuiteV38_2", "GameProSuiteV38_3", "GameProSuiteV38_4", "GameProSuiteV38_5", "GameProSuiteV38_6", "GameProSuiteV39_0", "GameProSuiteV39_1", "GameProSuiteV39_2", "GameProSuiteV40_0", "GameProSuiteV40_1", "GameProSuiteV41_0", "GameProSuiteV42_0", "GameProSuiteV42_1", "GameProSuiteV42_2", "GameProSuiteV42_3", "GameProSuiteV42_4", "GameProSuiteV42_5", "GameProSuiteV42_6", "GameProSuiteV42_7", "GameProSuiteV43_0", "GameProSuiteV43_1", "GameProSuiteV43_2", "GameProSuiteV43_3", "GameProSuiteV43_4", "GameProSuiteV43_5", "GameProSuiteV44_0", "GameProSuiteV45_0", "GameProSuiteV46_0", "GameProSuiteV46_8", "GameProSuiteV47_0", "GameProSuiteV53_0", "GameProSuiteV54_0", "GameProSuiteV54_1", "GameProSuiteV54_2", "GameProSuiteV54_3", "GameProSuiteV54_4", "GameProSuiteV54_5", "GameProSuiteV54_6", "GameProSuiteV55_0", "GameProSuiteV56_0", Version.GuiName}) do
+			for _, oldName in ipairs({"TestGameProV14", "GameProSuiteV16", "GameProSuiteV17", "GameProSuiteV17_1", "GameProSuiteV18", "GameProSuiteV19", "GameProSuiteV20", "GameProSuiteV37_1", "GameProSuiteV37_2", "GameProSuiteV38_0", "GameProSuiteV38_1", "GameProSuiteV38_2", "GameProSuiteV38_3", "GameProSuiteV38_4", "GameProSuiteV38_5", "GameProSuiteV38_6", "GameProSuiteV39_0", "GameProSuiteV39_1", "GameProSuiteV39_2", "GameProSuiteV40_0", "GameProSuiteV40_1", "GameProSuiteV41_0", "GameProSuiteV42_0", "GameProSuiteV42_1", "GameProSuiteV42_2", "GameProSuiteV42_3", "GameProSuiteV42_4", "GameProSuiteV42_5", "GameProSuiteV42_6", "GameProSuiteV42_7", "GameProSuiteV43_0", "GameProSuiteV43_1", "GameProSuiteV43_2", "GameProSuiteV43_3", "GameProSuiteV43_4", "GameProSuiteV43_5", "GameProSuiteV44_0", "GameProSuiteV45_0", "GameProSuiteV46_0", "GameProSuiteV46_8", "GameProSuiteV47_0", "GameProSuiteV53_0", "GameProSuiteV54_0", "GameProSuiteV54_1", "GameProSuiteV54_2", "GameProSuiteV54_3", "GameProSuiteV54_4", "GameProSuiteV54_5", "GameProSuiteV54_6", "GameProSuiteV55_0", "GameProSuiteV56_0", "GameProSuiteV56_1", Version.GuiName}) do
 				local oldGui = container:FindFirstChild(oldName)
 				if oldGui then
 					local shutdown = oldGui:FindFirstChild("GameProShutdown")
@@ -4023,7 +3964,8 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP)
 		table.insert(Env.NoticeHistory, tostring(title) .. ": " .. tostring(msg))
 		if #Env.NoticeHistory > 25 then table.remove(Env.NoticeHistory, 1) end
 		if Env.DoNotDisturb and (nType == "Info" or nType == "Success") then return end
-		if not UI.toastHolder or not UI.toastHolder.Parent then return end
+		if Env.Studio57 and Env.Studio57.notice and pcall(Env.Studio57.notice,title,msg,nType) then return end
+  if not UI.toastHolder or not UI.toastHolder.Parent then return end
 		for i=#Env.ToastCards,1,-1 do if not Env.ToastCards[i].Parent then table.remove(Env.ToastCards,i) end end
 		while #Env.ToastCards>=CONSTANTS.TOAST_MAX do local old=table.remove(Env.ToastCards,1) old:Destroy() end
 		local col = (nType == "Success" and Colors.Success) or (nType == "Warn" and Colors.Warning) or (nType == "Alert" and Colors.Danger) or Colors.Accent
@@ -7292,9 +7234,6 @@ __BUNDLE_MODULES["features/tools"] = function(GP)
 			Env.LowPower = (Env.ManualPower == true) or (Env.FpsPower == true) or profLow
 			return Env.LowPower
 		end
-
-
-
 
 		report:Toggle("Leistungsmodus", false, function(v)
 			Env.ManualPower = v
@@ -14304,10 +14243,6 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 						and (UI.gui and UI.gui.Name == GP.Version.GuiName)
 					check("T130 Unified Version Consistency Across Script", t130Ok)
 
-
-
-
-
 					-- ========================================================================
 					-- V54.2 SELF-TESTS (T131–T150): Auto-Save Sync, Migration Read-Errors,
 					-- Rollback Verify, Immutable IDs, Index.json, Crash-Recovery & RGB Schema
@@ -15687,9 +15622,6 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 			if not State.Running then return end
 			mClock += dt mFPS = Env.CurrentFPS or 0
 
-
-
-
 			if mClock >= 0.2 then
 				mClock = 0
 				if metricsEnabled and not State.Streamproof then
@@ -16829,10 +16761,6 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 		gTrollL:Toggle("Anti-Fling (Physics Shield)", false, function(s)
 			Env.SetAntiFlingEnabled(s)
 
-
-
-
-
 		end, {Gear = true, Info = "Daempft extreme Geschwindigkeits-Spikes und Kollision mit Flingern. Pausiert bei eigenen Move-Mods (Fly/FastRun/Noclip/VehicleFly/FlingActive) sowie angepasstem WalkSpeed/JumpPower bis Reset auf Standard (16/50)."})
 
 		-- 2. Anti-Bring
@@ -17568,33 +17496,6 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 				end
 				releasePhaseSource("Phase", keepPhase)
 				releasePhaseSource("AntiFling", keepFling)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 				if ap.AntiBlindBlur and not Env.AntiTrollSelfActive.AntiBlindBlur() then
 					local clearedBlind = false
@@ -20268,22 +20169,6 @@ __BUNDLE_MODULES["features/runtime_loop"] = function(GP)
 			if not ok and Env.BuilderFault then Env.BuilderFault(message) end
 		end
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 		local ok=pcall(function() Svc.Run:BindToRenderStep(bindName,Enum.RenderPriority.Camera.Value+1,renderESP) end)
 		if ok then
 			TrackConn({Disconnect=function() pcall(function() Svc.Run:UnbindFromRenderStep(bindName) end) end})
@@ -20685,7 +20570,8 @@ __BUNDLE_MODULES["features/runtime_loop"] = function(GP)
 
 	TrackConn(Svc.UIS.InputBegan:Connect(function(inp, gp)
 		if not State.Running then return end
-		if Env.PaletteInput and Env.PaletteInput(inp.KeyCode) then return end
+		if Env.Studio57 and Env.Studio57.suspended and inp.KeyCode~=Brand.PanicKey then return end
+  if Env.PaletteInput and Env.PaletteInput(inp.KeyCode) then return end
 		local focused=Svc.UIS:GetFocusedTextBox()
 		if focused and focused==UI.miniSearch then
 			if inp.KeyCode==Enum.KeyCode.Escape then focused:ReleaseFocus() return end
@@ -21510,44 +21396,6 @@ __BUNDLE_MODULES["features/v52_suite"] = function(GP)
 		Notify("Performance", "Profil aktiv: " .. mode .. " (" .. tostring(V52.HUDRateHz) .. " Hz HUD)", "Info")
 	end
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 	setPerfDropdown = gPerf:Dropdown("Leistungsprofil", {"Extreme", "Ultra", "Balanced", "Performance", "Potato", "Custom"}, 3, function(v) applyPerfProfile(v, false) end)
 	local function setAutoPerfFPS(v)
 		local on = (v == true)
@@ -21563,16 +21411,6 @@ __BUNDLE_MODULES["features/v52_suite"] = function(GP)
 			if setPerfDropdown then pcall(setPerfDropdown, target, true) end
 		end
 	end
-
-
-
-
-
-
-
-
-
-
 
 	gPerf:Toggle("Auto-Potato (Adaptive FPS-Automatik)", false, setAutoPerfFPS, {Gear=false})
 	Env.V52ApplyPerfProfile = applyPerfProfile
@@ -21595,7 +21433,7 @@ __BUNDLE_MODULES["features/v52_suite"] = function(GP)
 		Env.V56Benchmark.Running = true
 		Env.V56Benchmark.CancelRequested = false
 		Env.V56Benchmark.LastError = nil
-		Notify("V56.1 Benchmark", "FPS-Benchmark gestartet (" .. tostring(phaseSec * 3) .. "s)...", "Info")
+		Notify("V57 Benchmark", "FPS-Benchmark gestartet (" .. tostring(phaseSec * 3) .. "s)...", "Info")
 	
 		task.spawn(function()
 			local origMenu = UI.mainContainer and UI.mainContainer.Visible
@@ -21653,68 +21491,28 @@ __BUNDLE_MODULES["features/v52_suite"] = function(GP)
 			if Env.SetMenuVisible and origMenu ~= nil then pcall(Env.SetMenuVisible, origMenu) end
 			Env.V56Benchmark.LastResult = results
 			Env.V56Benchmark.Running = false
+   if Env.Studio57 and Env.Studio57.benchmark then pcall(Env.Studio57.benchmark,results) end
 			Env.V56Benchmark.CancelRequested = false
 	
 			if not okRun then
 				Env.V56Benchmark.LastError = tostring(runErr)
 				Runtime.Log("ERROR", "FPS-Benchmark: " .. tostring(runErr))
-				Notify("V56.1 Benchmark", "Fehler im Benchmark (Zustand wiederhergestellt).", "Alert")
+				Notify("V57 Benchmark", "Fehler im Benchmark (Zustand wiederhergestellt).", "Alert")
 			elseif results.aborted then
-				Notify("V56.1 Benchmark", "Benchmark abgebrochen (Zustand wiederhergestellt).", "Warn")
+				Notify("V57 Benchmark", "Benchmark abgebrochen (Zustand wiederhergestellt).", "Warn")
 			else
 				local okE, jsonOut = pcall(function() return Svc.Http:JSONEncode(results) end)
 				if okE and type(jsonOut) == "string" then
-					Env.TryShowText("V56.1 FPS-Benchmark Ergebnis (JSON)", jsonOut)
+					Env.TryShowText("V57 FPS-Benchmark Ergebnis (JSON)", jsonOut)
 				end
-				Notify("V56.1 Benchmark", "Benchmark abgeschlossen!", "Success")
+				Notify("V57 Benchmark", "Benchmark abgeschlossen!", "Success")
 			end
 		end)
 		return true
 	end
 	
-	gPerf:FullButton("V56.1 FPS-Benchmark starten (3 Phasen)", function() Env.RunFPSBenchmark(10) end)
-	gPerf:FullButton("V56.1 FPS-Benchmark abbrechen", function() Env.CancelFPSBenchmark() end)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+	gPerf:FullButton("V57 FPS-Benchmark starten (3 Phasen)", function() Env.RunFPSBenchmark(10) end)
+	gPerf:FullButton("V57 FPS-Benchmark abbrechen", function() Env.CancelFPSBenchmark() end)
 
 	-- V56 Feature 6.3 & 6.4: Erweiterter Task-Manager & Memory-Leak-Detector
 	Env.V56MemSnapshots = Env.V56MemSnapshots or { { Label = "Start", Time = os.date("%H:%M:%S"), MB = math.floor((gcinfo() / 1024) * 100 + 0.5) / 100, Conns = #Env.Connections } }
@@ -21727,19 +21525,15 @@ __BUNDLE_MODULES["features/v52_suite"] = function(GP)
 	end
 	local nextSnapshot=os.clock()+60
 	gPerf:Dropdown("Messfenster",{"1s","5s","30s","session"},2,function(v) Env.TaskManagerWindow=v end)
-	gPerf:FullButton("V56.1 Task-Manager & Speicherbericht", function()
+	gPerf:FullButton("V57 Task-Manager & Speicherbericht", function()
 	 local nowMB=snapshotMemory()
 	 local baseSnap = Env.V56MemSnapshots[1]
 	 local deltaMB = nowMB - (baseSnap and baseSnap.MB or nowMB)
 	 local deltaConns = #Env.Connections - (baseSnap and baseSnap.Conns or #Env.Connections)
 	 local n = #Env.V56MemSnapshots
 
-
-
-
-
 		local lines = {
-			"=== V56.1 Laufzeit (ms/s) ===",
+			"=== V57 Laufzeit (ms/s) ===",
 			Env.TopJobs(),
 			"",
 			string.format("=== V56 MEMORY-LEAK-DETECTOR (Delta: %+.2f MB) ===", deltaMB),
@@ -23025,24 +22819,6 @@ __BUNDLE_MODULES["features/v52_suite"] = function(GP)
 					V52.LowFpsSec = 0; V52.HighFpsSec = 0
 				end
 			end
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 			if luaMB > V52.MemWarnMB and not memWarned then
 				memWarned = true
@@ -25521,6 +25297,7 @@ local function MountListUI(GP)
         table.clear(Conns)
     end
 
+    ListUI.Refs=Refs
     GP.ListUI = ListUI
     buildRoot()
     buildCatalog()
@@ -25540,4 +25317,769 @@ end
             warn("[GamePro Bootstrap] " .. tostring(bootRes))
         end
     end
+end
+
+-- V57 Studio tools. Private state and bounded session history.
+do
+local function mount(GP)
+local E,S,U,R,F=GP.Env,GP.State,GP.UI,GP.Runtime,GP.Exec
+if E.Studio57 then return end
+local X={errors=0,recovered=0,tier=0,focused=true,last=os.clock(),start=os.clock(),drops={},cells={},notes={},faults={},paused={},owned={},links={},frames=0,bad=0}
+E.Studio57=X
+local input,run,light,http=GP.Svc.UIS,GP.Svc.Run,GP.Svc.Lighting,GP.Svc.Http
+local function add(a,v,n) table.insert(a,v) if #a>n then table.remove(a,1) end end
+local function link(signal,fn) local c=signal:Connect(fn) table.insert(X.links,c) return c end
+local function make(class,parent,props)
+ local o=Instance.new(class)
+ for k,v in pairs(props or {}) do o[k]=v end
+ o.Parent=parent return o
+end
+local function owned(class,parent,props)
+ local o=make(class,parent,props) X.owned[o]=true return o
+end
+local function clearOwned() for o in pairs(X.owned) do pcall(o.Destroy,o) end table.clear(X.owned) end
+local function encode(a) return http:JSONEncode(a) end
+local function copy(a) return http:JSONDecode(encode(a)) end
+local function clamp(v,l,h) return math.clamp(v,l,h) end
+local defaults={en=false,smart=true,afk=true,background=true,target=60,budget=2,drop=45,theme=1,font=1,compact=false,motion=true,fold=false,gradient="",round=9,alpha={},scale={},pos={},icons={},order={1,2,3,4,5,6,7,8,9,10},dnd=false,mute="",tone=false,duration=5,max=3,right=true,tests=false,overlay=false,qwertz=true,keys={Quick="F3",Center="F4",Stop="Ctrl+F8"},route={},speed=45,seconds=4,shake=0,roll=0,loop=false,mark=5,aspect=1,weather=1,brightness=2,contrast=0,saturation=0,temperature=0,bloom=.2,rays=.05,density=.25,focus=40,depth=0,blur=0,shadow=true,cycle=false,clock=14}
+local ranges={target={15,240},budget={.1,10},drop={10,500},theme={1,12},font={1,4},round={0,24},duration={1,20},max={1,8},speed={1,250},seconds={.25,30},shake={0,2},roll={-180,180},mark={1,60},aspect={1,4},weather={1,9},brightness={0,8},contrast={-1,1},saturation={-1,1},temperature={-100,100},bloom={0,3},rays={0,1},density={0,1},focus={1,500},depth={0,1},blur={0,40},clock={0,24}}
+local function clean(a)
+ local b=copy(defaults)
+ if type(a)~="table" then return b end
+ for k,v in pairs(defaults) do
+  local t=a[k]
+  if type(t)==type(v) then
+   if ranges[k] and R.Finite(t) then b[k]=clamp(t,unpack(ranges[k])) if defaults[k]%1==0 and not table.find({"budget","seconds","brightness","contrast","saturation","depth","shake","clock"},k) then b[k]=math.floor(b[k]) end
+   elseif type(v)=="boolean" or type(v)=="string" then b[k]=t end
+  end
+ end
+ for _,k in ipairs({"alpha","scale","pos","icons","keys"}) do
+  for id,v in pairs(type(a[k])=="table" and a[k] or {}) do
+   if type(id)=="string" then
+    if (k=="icons" or k=="keys") and type(v)=="string" then b[k][id]=v
+    elseif k=="pos" and type(v)=="table" and R.Finite(v[1]) and R.Finite(v[2]) then b.pos[id]={v[1],v[2]}
+    elseif (k=="alpha" or k=="scale") and R.Finite(v) then b[k][id]=clamp(v,k=="alpha" and 0 or .65,k=="alpha" and .85 or 1.5) end
+   end
+  end
+ end
+ local order={}
+ for _,i in ipairs(type(a.order)=="table" and a.order or {}) do if table.find(defaults.order,i) and not table.find(order,i) then table.insert(order,i) end end
+ if #order==10 then b.order=order end
+ for _,row in ipairs(type(a.route)=="table" and a.route or {}) do
+  if type(row)=="table" and #row==12 then local ok=true for i=1,12 do if not R.Finite(row[i]) then ok=false end end if ok then add(b.route,row,300) end end
+ end
+ return b
+end
+local path="GamePro/studio57.json"
+local db={profiles={},history={},auto={},bench={},layouts={}}
+local writable=F and F.HasFS
+if writable then
+ local raw,st=F.ReadChecked(F,path)
+ if raw then
+  local ok,d=pcall(http.JSONDecode,http,raw)
+  if ok and type(d)=="table" then
+   for k in pairs(db) do if type(d[k])=="table" then db[k]=d[k] end end
+   db.current=d.current
+  else writable=false warn("GamePro V57: invalid JSON, original preserved") end
+ elseif st~="NOT_FOUND" then writable=false end
+end
+local place=tostring(game.PlaceId)
+local auto=db.profiles[db.auto[place]]
+local c=clean(type(auto)=="table" and auto.data or db.current)
+local function tr(de,en) if c.en then return en end return de end
+local function save()
+ db.current=copy(c)
+ if writable and not F.TestIsolationActive then
+  local ok,done=pcall(F.WriteVerified,F,path,encode(db))
+  if not ok or not done then writable=false warn("V57: session only") end
+ end
+end
+local function backup(reason)
+ add(db.history,{time=os.date("%d.%m %H:%M"),reason=reason,data=copy(c)},10)
+ save()
+end
+local windows={}
+local function report(title,body) for id,w in pairs(windows) do w.panel:Destroy() windows[id]=nil end E.TryShowText("GamePro 57  /  "..title,tostring(body)) end
+local function notify(msg,level) GP.Notify("Studio 57",msg,level or "Info") end
+local function cam() return workspace.CurrentCamera end
+local function cell(p) return math.floor(p.X/64)..","..math.floor(p.Z/64) end
+local slow={Online=true,Tools=true,Inspector=true,Metrics=true,Developer=true,Player=true,Layout=true,Builder=true,Highlight=true,Keybinds=true}
+function X.period(job,base)
+ if not slow[job.name:sub(11)] then return base end
+ return math.max(base,job.minPeriod*2^X.tier)
+end
+function X.allow(job,spent)
+ if not c.smart or not slow[job.name:sub(11)] or spent<c.budget then return true end
+ return job.sinceLastRun>=X.period(job,job.minPeriod)+.15
+end
+function X.result(job,ok,msg)
+ job.started=nil
+ if ok then
+  if job.failed57 then X.recovered+=1 end
+  job.failed57=nil job.strikes=0 return
+ end
+ X.errors+=1 job.failed57=true job.strikes=(job.strikes or 0)+1
+ X.faults[job.name]={count=(X.faults[job.name] and X.faults[job.name].count or 0)+1,last=tostring(msg)}
+ if job.strikes>=3 and not job.paused then job.paused=true X.paused[job]=true notify(job.name.."  •  Pause","Warn") end
+end
+function X.benchmark(result) if #result.phases==3 and not result.aborted then add(db.bench,result,12) save() end end
+local function jobs()
+ local list={} local active=0
+ for _,j in ipairs(E.GetHeartbeatJobs()) do
+  if j.callback and not j.paused then active+=1 table.insert(list,j.name:sub(11)) end
+ end
+ return table.concat(list,", "),active
+end
+local function frame(dt)
+ X.frames+=1
+ if dt*1000>c.drop then
+  X.bad+=1
+  if not X.lastDrop or os.clock()-X.lastDrop>.5 then
+   X.lastDrop=os.clock()
+   add(X.drops,os.date("%X")..string.format("  %.1f ms  ",dt*1000)..jobs(),100)
+  end
+ end
+ if X.map and cam() then
+  local key=cell(cam().CFrame.Position)
+  if not X.cells[key] and X.cellCount<500 then X.cells[key]={0,0,0} X.cellCount+=1 end
+  local b=X.cells[key] if b then b[1]+=1 b[2]+=dt*1000 b[3]=math.max(b[3],dt*1000) end
+ end
+end
+local function heat()
+ local rows={} local hottest=0
+ for k,b in pairs(X.cells) do local ms=b[2]/b[1] hottest=math.max(hottest,ms) table.insert(rows,{k,ms,b[3],b[1]}) end
+ table.sort(rows,function(a,b) return a[2]>b[2] end)
+ local lines={"X,Z × 64  |  avg / peak ms  |  frames"}
+ for _,v in ipairs(rows) do table.insert(lines,string.format("%s %s   %.1f / %.1f   %d",v[2]>1000/c.target and "🔴" or "🟢",v[1],v[2],v[3],v[4])) end
+ report("Heatmap",table.concat(lines,"\n"))
+end
+local function tick()
+ local now=os.clock()
+ local fps=E.CurrentFPS or c.target
+ local load=0
+ for _,j in ipairs(E.GetHeartbeatJobs()) do
+  if j.started and now-j.started>10 and not j.paused then j.paused=true X.paused[j]=true notify(j.name.." >10s","Warn") end
+  local stat=E.ProfilerStats[j.name]
+  if stat and slow[j.name:sub(11)] and not j.paused then load+=stat.AvgMs/math.max(1,fps*X.period(j,0)) end
+ end
+ X.load=load
+ if not c.smart then X.tier=0
+ elseif (c.background and not X.focused) or (c.afk and now-X.last>90) then X.tier=4 X.good=0
+ elseif fps<c.target*.85 or load>c.budget then X.tier=math.min(4,X.tier+1) X.good=0
+ elseif fps>=c.target*.95 then X.good=(X.good or 0)+1 if X.good>=6 then X.tier=math.max(0,X.tier-1) X.good=0 end
+ else X.good=0 end
+ local ping=E.CurrentPingMs or 0
+ X.jitter=.8*(X.jitter or 0)+.2*math.abs(ping-(X.ping or ping)) X.ping=ping
+end
+local function resetWorld()
+ if X.world then
+  for _,o in pairs(X.world) do o:Destroy() end X.world=nil
+  for k,v in pairs(X.original) do light[k]=v end
+  if X.atmo and X.atmo.Parent then X.atmo.Density=X.oldDensity end
+ end
+end
+local function environment()
+ resetWorld()
+ X.original={ClockTime=light.ClockTime,GlobalShadows=light.GlobalShadows,Brightness=light.Brightness}
+ local w={} X.world=w
+ light.ClockTime=c.weather==8 and 6 or c.weather==9 and 18 or c.clock
+ light.GlobalShadows=c.shadow light.Brightness=c.brightness
+ local t=c.temperature
+ w.color=make("ColorCorrectionEffect",light,{Contrast=c.contrast,Saturation=c.saturation,TintColor=Color3.fromRGB(255+math.min(t,0),255-math.abs(t)*.35,255-math.max(t,0))})
+ w.bloom=make("BloomEffect",light,{Intensity=c.bloom})
+ w.sun=make("SunRaysEffect",light,{Intensity=c.rays})
+ w.depth=make("DepthOfFieldEffect",light,{FocusDistance=c.focus,FarIntensity=c.depth,NearIntensity=c.depth})
+ w.blur=make("BlurEffect",light,{Size=c.blur})
+ X.atmo=light:FindFirstChildOfClass("Atmosphere")
+ if not X.atmo then w.air=make("Atmosphere",light) end
+ local a=X.atmo or w.air X.oldDensity=a.Density
+ a.Density=c.weather==6 and .65 or c.weather==5 and .52 or c.density
+ if c.weather==7 then w.clouds=make("Clouds",workspace.Terrain,{Cover=.95,Density=.9}) end
+ if c.weather>=2 and c.weather<=5 then
+  local snow=c.weather==3 local sand=c.weather==5
+  w.part=make("Part",workspace,{Name="GameProWeather",Transparency=1,Anchored=true,CanCollide=false,CanQuery=false,CanTouch=false,Size=Vector3.new(75,1,75)})
+  w.emitter=make("ParticleEmitter",w.part,{Texture="rbxasset://textures/particles/sparkles_main.dds",Rate=220,Speed=NumberRange.new(snow and 10 or 50),Lifetime=NumberRange.new(snow and 5 or 1.4),EmissionDirection=Enum.NormalId.Bottom,Acceleration=Vector3.new(sand and 65 or 3,-4,0),Size=NumberSequence.new(sand and 1 or .26),Color=ColorSequence.new(sand and Color3.fromRGB(240,185,110) or Color3.new(1,1,1)),Squash=NumberSequence.new((snow or sand) and 0 or -2)})
+ end
+end
+local function stopCamera()
+ local a=X.camera
+ if a then
+  X.camera=nil
+  if a.obj.Parent then a.obj.CameraType=a.kind a.obj.CFrame=a.cf a.obj.FieldOfView=a.fov end
+  if X.world then X.world.blur.Size=c.blur end
+ end
+end
+local function startCamera(mode)
+ stopCamera()
+ local o=cam()
+ if mode=="Play" and #c.route<2 then return notify("2+ keyframes","Warn") end
+ if S.Freecam then return notify("FreeCam → OFF","Warn") end
+ X.camera={obj=o,kind=o.CameraType,cf=o.CFrame,fov=o.FieldOfView,base=o.CFrame,elapsed=0,mode=mode,center=X.selected and X.selected.Position or o.CFrame.Position+o.CFrame.LookVector*25}
+ o.CameraType=Enum.CameraType.Scriptable
+end
+local function motion(dt)
+ local w=X.world
+ if w then
+  if w.part and cam() then w.part.Position=cam().CFrame.Position+Vector3.new(0,22,0) end
+  if c.cycle then light.ClockTime=(light.ClockTime+dt*.1)%24 end
+  if c.weather==4 then light.Brightness=c.brightness+math.max(0,math.sin(os.clock()*.85))^120*1.6 end
+ end
+ local a=X.camera if not a then return end
+ if a.obj~=cam() then stopCamera() return end
+ a.elapsed+=dt
+ local old=a.base
+ if a.mode=="Play" then
+  local n=#c.route-1 if n<1 then stopCamera() return end
+  local u=a.elapsed/c.seconds
+  if u>=n and not c.loop then stopCamera() return end
+  u=u%n local i=math.floor(u)+1 local f=u%1
+  a.base=CFrame.new(unpack(c.route[i])):Lerp(CFrame.new(unpack(c.route[i+1])),f*f*(3-2*f))
+ elseif a.mode=="Orbit" then
+  a.base=CFrame.lookAt(a.center+Vector3.new(math.cos(a.elapsed/c.seconds)*24,8,math.sin(a.elapsed/c.seconds)*24),a.center)
+ elseif not input:GetFocusedTextBox() then
+  local function key(k) return input:IsKeyDown(Enum.KeyCode[k]) and 1 or 0 end
+  local v=Vector3.new(key("D")-key("A"),key("E")-key("Q"),key("S")-key("W"))
+  a.base=old*CFrame.Angles((key("Up")-key("Down"))*dt,(key("Left")-key("Right"))*dt,0)*CFrame.new(v*c.speed*dt)
+ end
+ if w then w.blur.Size=clamp(c.blur*(a.base.Position-old.Position).Magnitude/math.max(dt*40,.001),0,40) end
+ a.obj.CFrame=a.base*CFrame.Angles(0,0,math.rad(c.roll))*CFrame.new(math.noise(a.elapsed*7)*c.shake,math.noise(10,a.elapsed*8)*c.shake,0)
+ if X.record and a.elapsed>=(X.recNext or 0) then add(c.route,{a.base:GetComponents()},300) X.recNext=a.elapsed+c.seconds end
+ if X.mark and a.elapsed>=(X.nextMark or 0) then add(X.markers,string.format("%.2fs",a.elapsed),150) X.nextMark=a.elapsed+c.mark end
+end
+local function inspectUI()
+ notify(tr("In 2 s wird der Mauszeiger geprüft","Inspecting pointer in 2 s"))
+ task.delay(2,function()
+  if X.dead then return end
+  local a={} local m=input:GetMouseLocation()-game:GetService("GuiService"):GetGuiInset()
+  for _,o in ipairs(GP.player.PlayerGui:GetGuiObjectsAtPosition(m.X,m.Y)) do
+   table.insert(a,o:GetFullName().." "..tostring(o.AbsolutePosition).." "..tostring(o.AbsoluteSize))
+  end
+  report("UI",table.concat(a,"\n"))
+ end)
+end
+local function pick()
+ local o=cam() local v=o.ViewportSize local ray=o:ViewportPointToRay(v.X/2,v.Y/2)
+ local h=workspace:Raycast(ray.Origin,ray.Direction*1500)
+ X.selected=h and h.Instance
+ if not X.selected or not X.selected:IsA("BasePart") then X.selected=nil return notify("—") end
+ local p=X.selected
+ report("Inspector",p:GetFullName().."\n"..p.ClassName.." • "..p.Material.Name.."\nXYZ "..tostring(p.Position).."\nSize "..tostring(p.Size).."\nCanCollide "..tostring(p.CanCollide))
+end
+local function scan()
+ if X.scanning then return end X.scanning=true
+ task.spawn(function()
+  local stack={workspace} local counts,regions={},{} local n=0
+  while #stack>0 and S.Running and not X.dead do
+   local o=table.remove(stack) n+=1
+   counts[o.ClassName]=(counts[o.ClassName] or 0)+1
+   if o:IsA("BasePart") then local k=cell(o.Position) regions[k]=(regions[k] or 0)+1 end
+   for _,v in ipairs(o:GetChildren()) do table.insert(stack,v) end
+   if n%250==0 then task.wait() end
+  end
+  X.scanning=false
+  if not X.dead then report("Map • 64×64",encode({classes=counts,partsByCell=regions})) end
+ end)
+end
+local function pathTest()
+ local p=game:GetService("PathfindingService"):CreatePath()
+ p:ComputeAsync(assert(E.CachedRoot).Position,assert(X.selected).Position+Vector3.new(0,3,0))
+ if X.dead then return end
+ for _,v in ipairs(p:GetWaypoints()) do owned("Part",workspace,{Anchored=true,CanCollide=false,CanQuery=false,Size=Vector3.one*.45,Position=v.Position,Color=Color3.fromRGB(65,235,201),Material=Enum.Material.Neon}) end
+ notify(p.Status.Name)
+end
+local function dummy(testAnim)
+ local m=GP.player.Character assert(m,"Character")
+ local arch=m.Archivable m.Archivable=true local model=m:Clone() m.Archivable=arch
+ for _,o in ipairs(model:GetDescendants()) do
+  if o:IsA("LuaSourceContainer") or o:IsA("Tool") then o:Destroy() elseif o:IsA("BasePart") then o.CanCollide=false end
+ end
+ model.Name="GameProTest57" model.HumanoidRootPart.Anchored=true
+ model:PivotTo(m:GetPivot()*CFrame.new(0,0,-6)) model.Parent=workspace X.owned[model]=true
+ if testAnim then
+  local a=make("Animation",model,{AnimationId="rbxassetid://"..assert(tonumber(X.asset))})
+  local anim=model.Humanoid:FindFirstChildOfClass("Animator") or make("Animator",model)
+  anim:LoadAnimation(a):Play()
+ else model:Destroy() X.owned[model]=nil end
+end
+local themes={
+ {"Galaxy","17142E","92A7FF"},{"Blood Moon","160D12","FF6679"},{"Arctic","ECF6FF","116195"},{"Diamond","182128","52E7D7"},
+ {"Sakura","FFF1F6","A32260"},{"Matrix","07130D","62FA89"},{"Sunset","241532","FF9C64"},{"Royal Gold","151411","F7D376"},
+ {"Ocean","081E35","47CEFC"},{"OLED","000000","D3DBE7"},{"Forest","12231F","9ADEAC"},{"Aurora","0F192C","65F6D3"}}
+local fonts={Enum.Font.GothamMedium,Enum.Font.SourceSansSemibold,Enum.Font.RobotoMono,Enum.Font.Ubuntu}
+local guiParent=GP.player:WaitForChild("PlayerGui")
+ local previous=guiParent:FindFirstChild("GameProStudio57")
+ if previous then previous:Destroy() end
+ local root=make("ScreenGui",GP.player:WaitForChild("PlayerGui"),{Name="GameProStudio57",ResetOnSpawn=false,DisplayOrder=9900,ZIndexBehavior=Enum.ZIndexBehavior.Sibling})
+X.root=root
+local function box(x,y,w,h) return {Position=UDim2.fromOffset(x,y),Size=UDim2.fromOffset(w,h),BorderSizePixel=0} end
+local function rect(parent,x,y,w,h,col)
+ local o=make("Frame",parent,box(x,y,w,h)) o.BackgroundColor3=col return o
+end
+local function label(parent,text,x,y,w,h,color,kind)
+ local o=make(kind or "TextLabel",parent,box(x,y,w,h))
+ o.Text=text o.TextColor3=color o.BackgroundTransparency=1 o.Font=fonts[c.font] o.TextSize=14 o.TextTruncate=Enum.TextTruncate.AtEnd
+ return o
+end
+local function cache(o,t) if o and o.Parent and o.Text~=t then o.Text=t end end
+local function round(o) make("UICorner",o,{CornerRadius=UDim.new(0,c.round)}) end
+local function palette()
+ local p=themes[c.theme] local bg,ac=Color3.fromHex(p[2]),Color3.fromHex(p[3])
+ local fg=(c.theme==3 or c.theme==5) and Color3.fromHex("142039") or Color3.fromHex("EDF4FF")
+ return bg,ac,fg,bg:Lerp(fg,.085)
+end
+local names={{"Schnellzugriff","Quick access"},{"Leistung","Performance"},{"Diagnose","Diagnostics"},{"Profile","Profiles"},{"Kamera","Camera"},{"Umgebung","Environment"},{"Testlabor","Test lab"},{"Tasten","Bindings"},{"Meldungen","Notices"},{"Design","Design"}}
+local draw,open
+local function close(id) local w=windows[id] if w then w.panel:Destroy() windows[id]=nil end end
+local function fit(w)
+ local v=cam().ViewportSize local k=math.min(c.scale[tostring(w.tab)] or 1,(v.X-12)/w.width,(v.Y-64)/w.height)
+ k=math.max(.15,k) w.zoom.Scale=k
+ local p=c.pos[w.id] or {w.id=="F3" and .04 or .93,.38}
+ w.panel.Position=UDim2.fromOffset(clamp(p[1],0,1)*math.max(0,v.X-w.width*k),clamp(p[2],0,1)*math.max(0,v.Y-52-w.height*k))
+end
+local function redraw() for _,w in pairs(windows) do draw(w) end end
+local function toggle(id) if windows[id] then close(id) else open(id) end end
+local function reset()
+ stopCamera() resetWorld() clearOwned() X.record=false X.mark=false X.map=false
+ if X.shot then X.shot=false U.gui.Enabled=X.prevGui if X.prevList then X.prevList.Enabled=X.listEnabled end end
+end
+local visibleNotes={}
+local function notice(title,msg,level)
+ local now=os.clock() local prev=X.notes[#X.notes]
+ if prev and prev.title==title and prev.msg==msg and now-prev.time<5 then
+  prev.count+=1 prev.time=now
+  if prev.card and prev.card.Parent then prev.card.Text=title.." ×"..prev.count.."  ·  "..msg end
+  return
+ end
+ local item={title=title,msg=msg,time=now,level=level,count=1}
+ add(X.notes,item,100)
+ local high=level=="Alert" or level=="Warn" or level=="Error"
+ if (c.dnd and not high) or (c.mute~="" and title:lower():find(c.mute:lower(),1,true)) then return end
+ if #visibleNotes>=c.max then
+  local i=1 for j,t in ipairs(visibleNotes) do if not t.high then i=j break end end
+  if visibleNotes[i].high and not high then return end
+  local old=table.remove(visibleNotes,i) old.card:Destroy() old.card=nil
+ end
+ local bg,ac,fg,panel=palette()
+ local card=label(root,title.."  ·  "..msg,0,0,320,48,fg,"TextButton")
+ card.BackgroundTransparency=.04 card.BackgroundColor3=panel card.ZIndex=20 round(card)
+ item.high=high item.card=card item.bar=rect(card,0,45,320,3,high and Color3.fromHex("FF9466") or ac)
+ item.bar.ZIndex=21 item.duration=c.duration
+ table.insert(visibleNotes,item)
+ card.Activated:Connect(function() item.time=-100 open("F4",high and 3 or 9) end)
+ if c.tone then local sound=make("Sound",card,{SoundId=high and "rbxasset://sounds/electronicpingshort.wav" or "rbxasset://sounds/button.wav",Volume=.25}) sound:Play() end
+end
+X.notice=notice
+local function scanner()
+ local rows={}
+ for _,j in ipairs(E.GetHeartbeatJobs()) do
+  local v=E.ProfilerStats[j.name]
+  if v then
+   local span=math.max(.001,os.clock()-(v.FirstAt or os.clock()))
+   table.insert(rows,{j.name,(v.TotalMs or 0)/span,v.TrueAvgMs or v.AvgMs,v.MaxMs,v.Count/span})
+  end
+ end
+ table.sort(rows,function(a,b) return a[2]>b[2] end)
+ local lines={E.TopJobs("5s"),"","Session  •  ms/s    Ø ms    max ms    calls/s"}
+ for _,a in ipairs(rows) do table.insert(lines,string.format("%s   %.2f   %.3f   %.2f    %.1f",unpack(a))) end
+ report("Jobs",table.concat(lines,"\n"))
+end
+local function info()
+ local m=R.GetCachedFrameMetrics(E.FrameRing,60)
+ local _,active=jobs()
+ local mem=0 pcall(function() mem=GP.Svc.Stats:GetTotalMemoryUsageMb() end)
+ if not X.uiAt or os.clock()-X.uiAt>5 then X.uiAt=os.clock() X.uiN=#U.gui:GetDescendants()+#root:GetDescendants() end
+ return string.format("FPS %d   ·   Ø %.1f   ·   Low 1%% %.1f / 0.1%% %.1f\nP95 %.1f   P99 %.1f ms   ·   Ping %d ± %.1f ms\nLua %.1f / Client %.0f MB   ·   UI %d   ·   %ds\nJobs %d   ·   Links %d   ·   ERR %d / Retry OK %d\nScore %.1f%% ≤ %d ms   ·   L%d   ·   ~%.2f ms",E.CurrentFPS or 0,m.AvgFPS,m.Low1FPS,m.Low01FPS,m.P95FrameMs,m.P99FrameMs,X.ping or 0,X.jitter or 0,gcinfo()/1024,mem,X.uiN,math.floor(os.clock()-X.start),active,#E.Connections+#X.links,X.errors,X.recovered,100*(1-X.bad/math.max(X.frames,1)),c.drop,X.tier,X.load or 0)
+end
+local function cleanupTest()
+ local list={} for o in pairs(X.owned) do table.insert(list,o) end
+ if X.world then for _,o in pairs(X.world) do table.insert(list,o) end end
+ reset()
+ local remaining=0 for _,o in ipairs(list) do if o.Parent then remaining+=1 end end
+ return tostring(#list-remaining).."/"..tostring(#list)
+end
+local function health()
+ local issues={} local seen={}
+ for _,j in ipairs(E.GetHeartbeatJobs()) do if seen[j.name] then table.insert(issues,j.name) end seen[j.name]=true end
+ for _,k in ipairs({"TopJobs","GetHeartbeatJobs","RunFPSBenchmark","TryShowText","SetMenuVisible"}) do if type(E[k])~="function" then table.insert(issues,k) end end
+ for _,o in pairs(E.ConnectionOwners or {}) do if typeof(o)=="Instance" and not o.Parent then table.insert(issues,o.Name) end end
+ local count=0 for o in pairs(X.owned) do if o.Parent then count+=1 end end
+ return encode({version=GP.Version.Full,issues=issues,testObjects=count,heartbeatErrors=X.faults,diagnostics=E.Diagnostics})
+end
+local function apply(a)
+ backup("Restore") reset() c=clean(a) save() redraw()
+end
+local function getProfile(n) return assert(type(db.profiles[n])=="table" and db.profiles[n],"Profil / Profile?") end
+local function storeProfile(n,p)
+ assert(n~="" and not (db.profiles[n] and db.profiles[n].lock),"🔒")
+ if db.profiles[n] then add(db.history,{time=os.date("%X"),reason=n,data=db.profiles[n].data},10) end
+ db.profiles[n]=copy(p) save()
+end
+local function conflicts()
+ local list={} local used={}
+ local function reg(k,v) if not v or v=="" then return end local key=v:lower():gsub(" ","") if used[key] then table.insert(list,v.."  "..k.." / "..used[key]) end used[key]=k end
+ for k,v in pairs(c.keys) do reg(k,v) end
+ for _,b in ipairs(E.CustomKeybinds or {}) do if b.Key then reg(b.Label or "V56",R.BindingLabel(b.Key,b.Modifier)) end end
+ return table.concat(list," • ")
+end
+local function check57()
+ assert(clean({theme=99}).theme==12)
+ assert(#clean({route={{1}}}).route==0)
+ assert(#clean({order={1,1}}).order==10)
+ assert(clean(copy(defaults)).target==60)
+ assert(type(E.RunFPSBenchmark)=="function" and type(E.GetHeartbeatJobs)=="function")
+ notify("V57  •  5/5")
+end
+local presetNames={"Realistic","Cinematic","Cyberpunk","Horror","Dreamy","Retro","Black & White","Golden Hour","Winter","Tropical","Minimal Performance"}
+local presets={{14,2,.1,.1,5,.2},{17,2,.22,-.2,15,.4},{22,3,.38,.8,-55,1.3},{1,.5,.5,-.65,-35,.05},{15,3,-.2,.25,15,1.4},{16,2,.1,-.3,50,.5},{12,2,.3,-1,0,.1},{17.7,2,.15,.25,65,.4},{11,3,.05,-.3,-45,.45},{13,3,.15,.55,15,.6},{14,2,0,0,0,0}}
+local weather={"Klar|Clear","Regen|Rain","Schnee|Snow","Gewitter|Storm","Sandsturm|Sandstorm","Nebel|Fog","Wolken|Clouds","Morgen|Dawn","Abend|Sunset"}
+local function lang(s) local a,b=s:match("^(.-)|(.+)$") if a then return tr(a,b) end return s end
+local categories={
+ [2]="smart afk background target budget drop",
+ [3]="tests",[5]="route speed seconds shake roll loop mark aspect",
+ [6]="weather brightness contrast saturation temperature bloom rays density focus depth blur shadow cycle clock",
+ [8]="keys overlay qwertz",[9]="dnd mute tone duration max right",
+ [10]="theme font compact motion fold gradient round alpha scale pos icons order"}
+local function subset(target,source,tab)
+ for k in categories[tab]:gmatch("%S+") do target[k]=source[k] end
+end
+local function pages(w)
+ local bg,ac,fg,panel=palette()
+ local tab=w.tab local id=w.id local y=0 local parent=w.scroll local width=w.inner-12
+ local function btn(text,fn)
+  local b=label(parent,lang(text),0,y,width,32,fg,"TextButton") y+=37
+  b.BackgroundColor3=panel b.BackgroundTransparency=.04 round(b)
+  b.Activated:Connect(function()
+   local ok,err=pcall(fn)
+   if not ok then notify(tostring(err),"Warn") end
+   if windows[id]==w and not X.dead then draw(w) end
+  end)
+ end
+ local function field(title,val,callback)
+  local l=label(parent,lang(title),0,y,width*.5,32,ac) l.TextXAlignment=Enum.TextXAlignment.Left
+  local t=label(parent,tostring(val),width*.5,y,width*.5,32,fg,"TextBox")
+  t.ClearTextOnFocus=false t.BackgroundTransparency=0 t.BackgroundColor3=panel round(t)
+  t.FocusLost:Connect(function() if not t.Parent then return end local ok,v=pcall(callback,t.Text) if ok and v~=nil then t.Text=tostring(v) end end)
+  y+=37
+ end
+ local function num(k,title)
+  local labels={brightness="Helligkeit",contrast="Kontrast",saturation="Sättigung",temperature="Farbtemperatur",clock="Uhrzeit",rays="Sonnenstrahlen",density="Dichte",focus="Fokus",depth="Tiefenschärfe",blur="Unschärfe"}
+  field(title or (not c.en and labels[k]) or k,c[k],function(v) local n=tonumber(v) if R.Finite(n) then c[k]=clamp(n,unpack(ranges[k])) c=clean(c) end return c[k] end)
+ end
+ local function flag(k,title) btn((c[k] and "●  " or "○  ")..lang(title),function() c[k]=not c[k] end) end
+ local function cycle(k,title,opts) btn(lang(title).."   ›   "..lang(opts[c[k]]),function() c[k]=c[k]%#opts+1 end) end
+ local function textField(k,title,def) X[k]=X[k] or def field(title,X[k],function(v) X[k]=v end) end
+ local function name() return X.slot or "Studio" end
+ if tab==1 then
+  btn("F4  ·  Performance Center",function() open("F4",2) end)
+  btn("Hauptmenü|Main menu",function() E.SetMenuVisible(not U.mainContainer.Visible) end)
+  btn("DE  /  EN",function() c.en=not c.en redraw() end)
+  btn("Hilfe|Help",function()
+   report("Studio 57",tr("F3 / F4 öffnen die Fenster. Strg+F3 aktiviert Tasten wieder. Ziehe die Titelleiste zum Andocken, Kategorien zum Sortieren. Unten stehen Zoom und Transparenz. RAM = nur Sitzung. Profilmanager und Auto-Backup betreffen Studio 57. Kamera mit WASD, Q/E und Pfeilen. Esc beendet den Screenshot-Modus. Heatmap misst Kameraposition, 64 Studs pro Feld. Score = Anteil der Frames unter der Rucklergrenze. Fehlerzähler und Budget beziehen sich auf Heartbeat-Jobs.","F3 / F4 open panels. Ctrl+F3 restores shortcuts. Drag titles to dock and categories to reorder. Zoom and alpha are at the bottom. RAM = session only. Profiles and backups cover Studio 57. Camera uses WASD, Q/E and arrows. Esc exits capture mode. Heatmap uses camera position and 64-stud cells. Score = share of frames within threshold. Error counters and budget cover scheduled jobs."))
+  end)
+  btn("Sicherer Modus|Safe mode",function() E.EnforceSafeMode(true) end)
+  btn("Studio zurücksetzen|Reset studio",reset)
+  btn("Speichern|Save",function() save() notify(writable and "OK" or "RAM") end)
+  for _,i in ipairs(c.order) do if c.icons[tostring(i)] and c.icons[tostring(i)]~="" then btn(c.icons[tostring(i)].."  "..tr(unpack(names[i])),function() w.tab=i end) end end
+  for n,p in pairs(db.profiles) do if type(p)=="table" and p.star then btn("★ "..n,function() apply(p.data) end) end end
+ elseif tab==2 or tab==3 then
+  w.live=label(parent,info(),0,y,width,110,ac) w.live.TextSize=13 w.live.TextXAlignment=Enum.TextXAlignment.Left y+=117
+  if tab==2 then
+   flag("smart","Smart Engine 2.0") flag("afk","AFK · 90s") flag("background","Hintergrund|Background")
+   num("target","Ziel-FPS|Target FPS") num("budget","Budget ms") num("drop","Ruckler ms|Stutter ms")
+   btn("Scanner  ·  5s",scanner)
+   btn("Benchmark  ·  3 × 10s",function() close("F3") close("F4") E.RunFPSBenchmark(10) end)
+   btn("Abbrechen|Cancel",function() E.CancelFPSBenchmark() end)
+   btn("Verlauf|History",function() local lines={}
+    for i,b in ipairs(db.bench) do
+     table.insert(lines,tostring(b.timestamp))
+     for z,v in ipairs(b.phases or {}) do
+      local old=db.bench[i-1] and db.bench[i-1].phases[z]
+      table.insert(lines,string.format("%s  %.1f FPS  Δ %+.1f  P95 %.1f ms",v.name,v.avgFPS,v.avgFPS-(old and old.avgFPS or v.avgFPS),v.p95Ms))
+     end
+    end
+    report("Benchmark",table.concat(lines,"\n")) end)
+   btn(X.map and "■ Heatmap" or "▶ Heatmap",function() X.map=not X.map if X.map then X.cells={} X.cellCount=0 else heat() end end)
+   if X.cellCount and X.cellCount>0 then
+    local center=cam().CFrame.Position local cx,cz=math.floor(center.X/64),math.floor(center.Z/64)
+    local size=math.floor(width/11)
+    for dz=-5,5 do for dx=-5,5 do
+     local sample=X.cells[(cx+dx)..","..(cz+dz)]
+     local ms=sample and sample[2]/sample[1] or 0
+     local tile=label(parent,sample and tostring(math.floor(ms+.5)) or "·",(dx+5)*size,y+(dz+5)*size,size-2,size-2,fg)
+     tile.BackgroundTransparency=0 tile.BackgroundColor3=sample and panel:Lerp(Color3.fromHSV(clamp(.62-ms*c.target/3300,0,.4),.84,.77),.74) or panel
+     if dz==0 and dx==0 then make("UIStroke",tile,{ApplyStrokeMode=Enum.ApplyStrokeMode.Border,Color=ac}) end
+    end end
+    y+=size*11+8
+   end
+   btn("Ruckler|Stutters",function() report("Δt",table.concat(X.drops,"\n")) end)
+  else
+   btn("Systembericht|System report",function() report("Diagnostics",info().."\n"..health()) end)
+   btn("Speicherverlauf|Memory history",function() report("Lua MB",encode(E.V56MemSnapshots or {})) end)
+   btn("V57 Quick Test",check57)
+   flag("tests","Starttest|Startup check")
+   btn("Selbsttests T1–210|Self-tests T1–210",function() E.RunAllSelfTests() end)
+   for j in pairs(X.paused) do btn("▶ "..j.name,function() if not j.busy then j.strikes=0 j.paused=false X.paused[j]=nil end end) end
+  end
+ elseif tab==4 then
+  textField("slot","Profil|Profile","Studio") textField("other","Kopie / B|Copy / B","Studio B") textField("memo","Notiz|Note","")
+  btn("Speichern|Save",function() local old=db.profiles[name()] storeProfile(name(),{data=c,note=X.memo,star=old and old.star}) end)
+  btn("Reparieren|Repair",function() local p=copy(getProfile(name())) p.data=clean(p.data) storeProfile(name(),p) end)
+  btn("Vorschau|Preview",function() report(name(),encode(getProfile(name()))) end)
+  btn("Laden|Load",function() apply(getProfile(name()).data) end)
+  btn("A → B",function() storeProfile(X.other,getProfile(name())) end)
+  btn("A ↔ B",function() local a,b=getProfile(name()).data,getProfile(X.other).data local diff={} for k,v in pairs(a) do if encode(v)~=encode(b[k]) then diff[k]={v,b[k]} end end report("Δ",encode(diff)) end)
+  btn("★",function() local p=getProfile(name()) p.star=not p.star save() end)
+  btn("Sperre ändern|Toggle lock",function() local p=getProfile(name()) p.lock=not p.lock save() end)
+  btn("Auto · "..place.."  › "..(db.auto[place] or "—"),function() getProfile(name()) if db.auto[place]==name() then db.auto[place]=nil else db.auto[place]=name() end save() end)
+  for i in pairs(categories) do
+   btn("Import • "..tr(unpack(names[i])),function()
+    local a=clean(getProfile(name()).data) backup("Import") subset(c,a,i) save() redraw()
+   end)
+  end
+  for _,k in ipairs({"keys","route","scale","pos","icons","alpha"}) do btn("Import  ·  "..k,function() backup(k) c[k]=clean(getProfile(name()).data)[k] save() redraw() end) end
+  btn("Backup",function() backup("Studio") end)
+  for n,p in pairs(db.profiles) do if type(p)=="table" then btn((p.lock and "🔒 " or "")..n,function() X.slot=n X.memo=p.note or "" end) end end
+  for i=#db.history,1,-1 do local h=db.history[i] if type(h)=="table" then btn("↶ "..tostring(h.time).." "..tostring(h.reason),function() apply(h.data) end) end end
+ elseif tab==5 then
+  btn("■ Stop",stopCamera)
+  btn("Freecam  WASD · Q/E · ↑ ↓ ← →",function() startCamera("Free") end)
+  btn("Orbit",function() startCamera("Orbit") end)
+  btn("+ Keyframe  ·  "..#c.route,function() add(c.route,{cam().CFrame:GetComponents()},300) end)
+  btn("▶ Play",function() startCamera("Play") end)
+  btn("↶ Keyframe",function() table.remove(c.route) end)
+  btn(X.record and "■ REC" or "● REC",function() X.record=not X.record X.recNext=0 end)
+  flag("loop","Wiederholen|Loop")
+  num("speed","Tempo|Speed") num("seconds","Sekunden|Seconds") num("roll","Roll °") num("shake","Shake")
+  num("focus","Fokus|Focus") num("depth","DOF") num("blur","Motion blur")
+  btn("FX →",environment)
+  cycle("aspect","Format",{"Auto","16:9","21:9","32:9"})
+  num("mark","Marker s")
+  btn("Marker  ·  "..#X.markers,function() X.mark=not X.mark X.nextMark=0 if not X.mark then report("Markers",table.concat(X.markers,"\n")) end end)
+  btn("Screenshot  ·  Esc",function() X.prevGui=U.gui.Enabled U.gui.Enabled=false X.shot=true
+   if GP.ListUI and GP.ListUI.Refs and GP.ListUI.Refs.Gui then X.prevList=GP.ListUI.Refs.Gui X.listEnabled=X.prevList.Enabled X.prevList.Enabled=false end end)
+  for _,v in ipairs({35,55,70,90}) do btn("FOV "..v,function() if not X.camera then startCamera("Free") end if X.camera then cam().FieldOfView=v end end) end
+  textField("slot","Route","Studio")
+  btn("Route →",function() storeProfile(name(),{data=c}) end)
+  btn("Route ←",function() backup("Route") c.route=clean(getProfile(name()).data).route end)
+ elseif tab==6 then
+  btn("Vorschau|Preview",environment) btn("↶ Reset",resetWorld)
+  cycle("weather","Wetter|Weather",weather) flag("cycle","Tag / Nacht|Day / night") flag("shadow","Schatten|Shadows")
+  for _,k in ipairs({"clock","brightness","contrast","saturation","temperature","bloom","rays","density","focus","depth","blur"}) do num(k) end
+  for i,n in ipairs(presetNames) do btn(n,function() backup(n) c.clock,c.brightness,c.contrast,c.saturation,c.temperature,c.bloom=unpack(presets[i]) c.shadow=i~=11 c.weather=i==9 and 3 or 1 c.rays=i==11 and 0 or .05 c.depth=0 c.blur=0 environment() end) end
+ elseif tab==7 then
+  btn("Objekt · Bildmitte|Object · screen center",pick)
+  btn("Map scan  /  Part counter",scan)
+  btn("Collision",function() local p=assert(X.selected) owned("SelectionBox",root,{Adornee=p,Color3=p.CanCollide and ac or fg}) end)
+  btn("Pathfinding",pathTest)
+  btn("Spawn check",function() local a={} for _,p in ipairs(workspace:GetDescendants()) do if p:IsA("SpawnLocation") then table.insert(a,{p:GetFullName(),p.Enabled,workspace:Raycast(p.Position,Vector3.yAxis*6)~=nil}) end end report("Spawn • enabled / blocked",encode(a)) end)
+  textField("asset","Asset ID","")
+  btn("Animation",function() dummy(true) end)
+  textField("vol","Volume","0.3") textField("range","Range","60")
+  btn("Sound",function() local o=owned("Sound",X.selected or E.CachedRoot,{SoundId="rbxassetid://"..assert(tonumber(X.asset)),Volume=clamp(tonumber(X.vol) or .3,0,1),RollOffMaxDistance=clamp(tonumber(X.range) or 60,10,500)}) o:Play() end)
+  btn("Dummy × 10",function() for i=1,10 do if X.dead then break end dummy(false) task.wait(.25) end end)
+  btn("Lighting",function() local a={} for _,o in ipairs(light:GetChildren()) do table.insert(a,o.ClassName.." • "..o.Name) end report("Lighting",table.concat(a,"\n")) end)
+  btn("UI Inspector",inspectUI)
+  btn("Cleanup test",function() report("Cleanup",cleanupTest().."\n"..health()) end)
+ elseif tab==8 then
+  flag("qwertz","QWERTZ") flag("overlay","Overlay")
+  btn(X.suspended and "▶ Hotkeys" or "Ⅱ Hotkeys",function() X.suspended=not X.suspended end)
+  textField("query","Suche|Search","")
+  for _,k in ipairs({"Quick","Center","Stop","Camera","Orbit","Map","Test"}) do
+   if (k.." "..(c.keys[k] or "")):lower():find(X.query:lower(),1,true) then field(k,c.keys[k] or "",function(t) c.keys[k]=t notify(conflicts()~="" and conflicts() or "OK") end) end
+  end
+  btn("Ctrl+K  /  Double:F6  /  Hold:F7",function() report("Keys",conflicts().."\n"..encode(c.keys)) end)
+  textField("json","JSON","")
+  btn("Import JSON",function() local t=http:JSONDecode(X.json) assert(type(t)=="table") backup("Keys") c.keys=clean({keys=t}).keys end)
+ elseif tab==9 then
+  flag("dnd","DND") flag("tone","Audio") flag("right","Rechts|Right") num("duration","Sekunden|Seconds") num("max","Limit")
+  field("Mute",c.mute,function(t) c.mute=t end)
+  btn("Test",function() notify("Studio 57") end)
+  for i=#X.notes,1,-1 do local a=X.notes[i] btn(a.level.."  "..a.title.." ×"..a.count,function() report(a.title,a.msg) end) end
+ else
+  btn("DE / EN",function() c.en=not c.en redraw() end)
+  flag("compact","Kompakt|Compact") flag("motion","Animation")
+  num("round","Radius")
+  cycle("font","Font",{"Gotham","Source Sans","Roboto Mono","Ubuntu"})
+  field("Gradient HEX",c.gradient,function(v) if v=="" or v:match("^%x%x%x%x%x%x$") then c.gradient=v end return c.gradient end)
+  for i,p in ipairs(themes) do btn((i==c.theme and "● " or "")..p[1],function() c.theme=i redraw() end) end
+  for _,n in ipairs({"A","B","C"}) do
+   btn("Layout "..n.." →",function() db.layouts[n]=copy({scale=c.scale,pos=c.pos,alpha=c.alpha,order=c.order}) save() end)
+   btn("Layout "..n.." ←",function() local a=clean(assert(db.layouts[n])) c.scale,c.pos,c.alpha,c.order=a.scale,a.pos,a.alpha,a.order redraw() end)
+  end
+ end
+ if categories[tab] then
+  btn("↶ Kategorie zurücksetzen|Reset category",function()
+   backup("Reset") if tab==5 then stopCamera() elseif tab==6 then resetWorld() end
+   subset(c,copy(defaults),tab) save() redraw()
+  end)
+ end
+ local key=tostring(tab)
+ field("★ Icon",c.icons[key] or "",function(v) c.icons[key]=v end)
+ field("Zoom",c.scale[key] or 1,function(v) c.scale[key]=clamp(tonumber(v) or 1,.65,1.5) fit(w) return c.scale[key] end)
+ field("Alpha",c.alpha[id] or 0,function(v) c.alpha[id]=clamp(tonumber(v) or 0,0,.85) w.panel.BackgroundTransparency=c.alpha[id] return c.alpha[id] end)
+ parent.CanvasSize=UDim2.fromOffset(0,y+16)
+end
+draw=function(w)
+ local bg,ac,fg,panel=palette()
+ local prev=w.scroll and w.scroll.CanvasPosition or Vector2.zero
+ local top=w.lastTab==w.tab and prev or Vector2.zero
+ w.lastTab=w.tab w.live=nil
+ local p=w.panel p:ClearAllChildren()
+ local slim=c.compact or w.id=="F3"
+ local side=c.fold and 48 or (slim and 124 or 155)
+ local width=side+(slim and 370 or 462)
+ local height=slim and 486 or 590
+ w.width,w.height=width,height
+ p.Size=UDim2.fromOffset(width,height) p.BackgroundColor3=bg p.BackgroundTransparency=c.alpha[w.id] or 0
+ round(p) w.zoom=make("UIScale",p) fit(w)
+ make("UIStroke",p,{Color=ac,Transparency=.58})
+ local line=rect(p,14,49,width-28,2,Color3.new(1,1,1))
+ w.gradient=make("UIGradient",line,{Color=ColorSequence.new(ac,c.gradient:match("^%x%x%x%x%x%x$") and Color3.fromHex(c.gradient) or panel)})
+ local head=label(p,"GAMEPRO    /    57      "..w.id.."    ·    "..tr(unpack(names[w.tab])),49,6,width-104,37,ac)
+ head.TextXAlignment=Enum.TextXAlignment.Left head.Active=true
+ head.InputBegan:Connect(function(i) if i.UserInputType==Enum.UserInputType.MouseButton1 then X.drag={w=w,offset=input:GetMouseLocation()-p.AbsolutePosition} end end)
+ local function button(t,x,y,size,fn,active)
+  local o=label(p,t,x,y,size,32,active and bg or fg,"TextButton")
+  o.BackgroundColor3=active and ac or panel o.BackgroundTransparency=active and 0 or .14 round(o)
+  o.Activated:Connect(fn) return o
+ end
+ button("×",width-43,8,32,function() close(w.id) end)
+ button("≡",10,8,30,function() c.fold=not c.fold redraw() end)
+ for i,k in ipairs(c.order) do
+  local t=c.icons[tostring(k)] or "" if t=="" then t=string.format("%02d",k) end
+  local b=button(c.fold and t or t.."  "..tr(unpack(names[k])),8,64+(i-1)*36,side-12,function() if not X.moved then w.tab=k draw(w) end end,k==w.tab)
+  b.TextSize=12
+  b.InputBegan:Connect(function(ev) if ev.UserInputType==Enum.UserInputType.MouseButton1 then X.sort={i=i,w=w} X.moved=false end end)
+ end
+ label(p,writable and "●  FILE" or "RAM",6,height-49,side-8,34,ac).TextSize=11
+ w.inner=width-side-20
+ w.scroll=make("ScrollingFrame",p,box(side+10,64,w.inner,height-78))
+ w.scroll.ScrollBarThickness=4 w.scroll.ScrollBarImageColor3=ac w.scroll.BackgroundTransparency=1
+ pages(w) w.scroll.CanvasPosition=top
+end
+open=function(id,tab)
+ local w=windows[id] or {id=id,panel=make("Frame",root,{BorderSizePixel=0,Active=true})}
+ windows[id]=w w.tab=tab or (id=="F3" and 1 or 2) draw(w)
+end
+X.markers={}
+local keyboard=label(root,"",12,8,310,30,Color3.new(1,1,1)) keyboard.BackgroundColor3=Color3.fromRGB(14,18,26) keyboard.BackgroundTransparency=.1 keyboard.Visible=false
+local bars={}
+for i=1,4 do bars[i]=rect(root,0,0,0,0,Color3.new()) bars[i].ZIndex=30 end
+local function matte()
+ local v=cam().ViewportSize local ratio=({0,16/9,21/9,32/9})[c.aspect]
+ local h=ratio>0 and math.max(0,(v.Y-v.X/ratio)/2) or 0 local b=math.max(0,(v.X-v.Y*ratio)/2)
+ if ratio==0 then b=0 end
+ for i,o in ipairs(bars) do
+  o.Visible=X.shot or X.camera~=nil
+  o.Size=i<3 and UDim2.new(1,0,0,h) or UDim2.new(0,b,1,0)
+  o.Position=UDim2.new(i==4 and 1 or 0,i==4 and -b or 0,i==2 and 1 or 0,i==2 and -h or 0)
+ end
+end
+local function leaveShot() X.shot=false U.gui.Enabled=X.prevGui if X.prevList then X.prevList.Enabled=X.listEnabled end end
+local actions={Quick=function() toggle("F3") end,Center=function() toggle("F4") end,Stop=reset,Camera=function() startCamera("Free") end,Orbit=function() startCamera("Orbit") end,Test=check57,Map=scan}
+local held,lastPress={},{}
+local function keyName(i)
+ local k=i.KeyCode.Name
+ if k=="Unknown" then return i.UserInputType.Name end
+ if c.qwertz then if k=="Z" then return "Y" elseif k=="Y" then return "Z" end end
+ return k
+end
+local function release(i)
+ local a=held[i] if not a then return end held[i]=nil
+ if a=="Quick" then close("F3") elseif a=="Center" then close("F4") elseif a=="Camera" or a=="Orbit" then stopCamera() end
+end
+link(input.InputEnded,release)
+link(input.InputBegan,function(i,gpe)
+ X.last=os.clock()
+ if X.shot and (i.KeyCode==Enum.KeyCode.Escape or i.KeyCode==Enum.KeyCode.F3) then leaveShot() return end
+ if input:GetFocusedTextBox() or S.Streamproof then return end
+ if i.KeyCode==Enum.KeyCode.F3 and (X.suspended or input:IsKeyDown(Enum.KeyCode.LeftControl)) then X.suspended=false open("F3") return end
+ if X.suspended or (gpe and i.KeyCode~=Enum.KeyCode.F3 and i.KeyCode~=Enum.KeyCode.F4) then return end
+ local k=keyName(i)
+ for _,m in ipairs({{"Alt","Alt"},{"Shift","Shift"},{"Control","Ctrl"}}) do
+  if input:IsKeyDown(Enum.KeyCode["Left"..m[1]]) or input:IsKeyDown(Enum.KeyCode["Right"..m[1]]) then k=m[2].."+"..k end
+ end
+ keyboard.Text=k
+ local double=os.clock()-(lastPress[k] or -10)<.32 lastPress[k]=os.clock()
+ for name,key in pairs(c.keys) do
+  local binding=key:lower():gsub(" ","")
+  local hold=binding=="hold:"..k:lower()
+  if actions[name] and (binding==k:lower() or hold or (double and binding=="double:"..k:lower())) then
+   if hold then held[i]=name end
+   R.Safe("V57/"..name,actions[name]) break
+  end
+ end
+end)
+link(input.InputChanged,function(i)
+ if i.UserInputType~=Enum.UserInputType.MouseMovement then return end
+ X.last=os.clock()
+ local d=X.drag
+ if d and d.w.panel.Parent then
+  local p=input:GetMouseLocation()-d.offset local v=cam().ViewportSize-d.w.panel.AbsoluteSize
+  local function snap(x,m) if x<18 then return 0 elseif x>m-18 then return 1 end return x/math.max(m,1) end
+  c.pos[d.w.id]={snap(p.X,v.X),snap(p.Y,v.Y-52)} fit(d.w)
+ end
+end)
+link(input.InputEnded,function(i)
+ if i.UserInputType~=Enum.UserInputType.MouseButton1 then return end
+ X.drag=nil
+ local d=X.sort X.sort=nil
+ if d and d.w.panel.Parent then
+  local j=math.floor(((input:GetMouseLocation().Y-d.w.panel.AbsolutePosition.Y-game:GetService("GuiService"):GetGuiInset().Y)/d.w.zoom.Scale-64)/36)+1
+  if j~=d.i and j>=1 and j<=10 then X.moved=true table.insert(c.order,j,table.remove(c.order,d.i)) redraw() end
+ end
+end)
+link(input.WindowFocusReleased,function() X.focused=false for i in pairs(held) do release(i) end end)
+link(input.WindowFocused,function() X.focused=true X.last=os.clock() end)
+local elapsed,second,lastBackup=0,0,os.clock()
+local function update(dt)
+ elapsed+=dt second+=dt
+ if elapsed<(X.focused and .1 or .8) then return end elapsed=0
+ root.Enabled=not S.Streamproof
+ keyboard.Visible=c.overlay and not X.shot
+ local now=os.clock()
+ if cam() and (X.camera or X.shot or X.wasMatte) then matte() X.wasMatte=X.camera~=nil or X.shot end
+ for i=#visibleNotes,1,-1 do
+  local a=visibleNotes[i] local left=1-(now-a.time)/a.duration
+  if left<=0 then a.card:Destroy() a.card=nil a.bar=nil table.remove(visibleNotes,i)
+  else
+   a.card.Visible=not X.shot
+   a.card.Position=UDim2.new(c.right and 1 or 0,c.right and -334 or 14,0,48+(i-1)*54)
+   a.bar.Size=UDim2.fromOffset(320*left,3)
+  end
+ end
+ for _,w in pairs(windows) do
+  w.panel.Visible=not X.shot
+  if cam() and w.viewport~=cam().ViewportSize then w.viewport=cam().ViewportSize fit(w) end
+  if c.theme==12 and c.motion then w.gradient.Color=ColorSequence.new(Color3.fromHSV(now*.04%1,.52,1),Color3.fromHSV((now*.04+.23)%1,.68,1)) end
+ end
+ if second>=1 then
+  second=0 tick()
+  for _,w in pairs(windows) do if w.live and not X.shot then cache(w.live,info()) end end
+  if now-lastBackup>120 then lastBackup=now if encode(db.current or {})~=encode(c) then backup("Auto") end end
+ end
+end
+link(run.RenderStepped,function(dt)
+ if S.Running then
+  frame(dt)
+  if X.world or X.camera then
+   local ok,msg=pcall(motion,dt)
+   if not ok then stopCamera() resetWorld() notify(tostring(msg),"Warn") end
+  end
+ end
+end)
+link(run.Heartbeat,function(dt) if S.Running then update(dt) end end)
+X.reset=reset
+function X.stop()
+ if X.dead then return end X.dead=true
+ for _,v in ipairs(X.links) do v:Disconnect() end
+ pcall(reset) pcall(root.Destroy,root) pcall(save) E.Studio57=nil
+end
+link(root.Destroying,function() if not X.dead then X.stop() end end)
+if E.PreviousCrashSession then E.EnforceSafeMode(true) end
+if c.tests then task.defer(function() R.Safe("V57/start",check57) end) end
+notify(tr("F3 Schnellzugriff  ·  F4 Leistung","F3 Quick access  ·  F4 Performance"))
+end
+local ok,why=xpcall(function() mount(GP) end,Runtime.Traceback)
+if not ok then if GP.Env.Studio57 and GP.Env.Studio57.stop then pcall(GP.Env.Studio57.stop) end warn("V57: "..tostring(why)) end
 end
