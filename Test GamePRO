@@ -1,8 +1,8 @@
---!strict
+-- GamePro 57.9 PC | Revision 2 | Strg+K: Suche, z. B. WalkSpeed = 20
 -- GamePro 57.9 PC | Wartungsfassung
 -- F3 Quick menu | F4 Performance | Ctrl+F3 Resume | Studio tools for authorized projects
 -- GamePro V57.9 | PC-Only All-in-One Executor Edition (Einzelne Lua-Datei)
--- Alle 22 Module + lokale Server-Fallbacks + Executor-Dateispeicherung (writefile/readfile).
+-- Alle 20 Module + lokale Server-Fallbacks + Executor-Dateispeicherung (writefile/readfile).
 -- Die Studio-Modellversion ist eine Alternative zu dieser Datei.
 -- Serverprofile und Testaktionen sind optional (Server-Datei bleibt aus Kompatibilitaetsgruenden bei GamePro_v45.server.lua).
 -- F2: Listen-Menue (GamePro List UI). Strg+L: Tastaturliste. Strg+K: Suche. M2/M3: rechte und mittlere Maustaste.
@@ -1494,6 +1494,10 @@ local Colors = {
 -- STATE TABLE: ALLE HAUPT-FEATURES SIND BEIM START AUS (FALSE)
 -- ============================================================================
 local State = {
+	AimWallCheck = true,
+	SilentWallCheck = true,
+	AdminMarkers = false,
+	NativeLines = false,
 	Features = {
 		AutoFlipVehicle = false,
 		HideAccessories = false,
@@ -2193,7 +2197,12 @@ function Runtime.InstallMovement(Env, State)
 			return false
 		end
 		if prop == "WalkSpeed" then
-			if Env.WalkSpeedTouched or State.FastRun or Env.IsSpeedMultiplierActive() then
+			if
+				(Env.Route and Env.Route.continuous)
+				or Env.WalkSpeedTouched
+				or State.FastRun
+				or Env.IsSpeedMultiplierActive()
+			then
 				return false
 			end
 			if Env.OriginalHumanoid then
@@ -2571,8 +2580,12 @@ function Runtime.InstallMovement(Env, State)
 		if not h or not h.Parent or not original then
 			return
 		end
-		if (Env.WalkSpeedTouched or restore) and h.WalkSpeed ~= State.WalkSpeed then
-			h.WalkSpeed = State.WalkSpeed
+		if
+			not (Env.Route and Env.Route.continuous)
+			and (Env.WalkSpeedTouched or restore)
+			and h.WalkSpeed ~= State.WalkSpeed
+		then
+			h.WalkSpeed = math.min(State.WalkSpeed, Env.PlaceSettings.SpeedLimit)
 		end
 		if Env.HeightOverride then
 			if h.UseJumpPower then
@@ -2613,6 +2626,9 @@ function Runtime.InstallMovement(Env, State)
 			or 7.2
 		if not Env.JumpPowerTouched then
 			State.JumpPower = jp
+		end
+		if Env.WalkSpeedTouched then
+			State.WalkSpeed = math.min(State.WalkSpeed, Env.PlaceSettings.SpeedLimit)
 		end
 		if State.SafeMode then
 			if Env.WalkSpeedTouched then
@@ -2684,6 +2700,9 @@ function Runtime.InstallMovement(Env, State)
 		elseif key == "WalkSpeed" or key == "JumpPower" then
 			local speed = key == "WalkSpeed"
 			local base = speed and Env.GetDefaultWalkSpeed() or Env.GetDefaultJumpPower()
+			if speed then
+				value = math.min(value, Env.PlaceSettings.SpeedLimit)
+			end
 			value = math.clamp(value, 0, State.SafeMode and (speed and 32 or 75) or 500)
 			local touched = value ~= base
 			if speed then
@@ -3138,6 +3157,9 @@ end
 function Runtime.Log(severity, message)
 	local sev = string.upper(tostring(severity or "INFO"))
 	local msg = tostring(message or "")
+	if Env.LocalText then
+		msg = Env.LocalText(msg)
+	end
 	local ts = os.date("%H:%M:%S")
 	Env.DevLogs = Env.DevLogs or {}
 	table.insert(Env.DevLogs, 1, { Time = ts, Severity = sev, Message = msg })
@@ -3611,7 +3633,39 @@ function Env.TryShowText(...)
 	return false
 end
 -- Ein Index fuer den Browser und die Fahrzeuganzeigen, mit Aufraeumen bei Streaming.
-function Env.VehicleSeats()
+-- Depth-first iterator. Keep only the child lists for the active branch.
+function Env.WalkTree(root: Instance, valid: (() -> boolean)?)
+	local stack = { { nodes = root:GetChildren(), index = 0 } }
+	local count = 0
+	local deadline = os.clock() + 0.002
+	return function()
+		while #stack > 0 do
+			if count % 192 == 191 or os.clock() > deadline then
+				task.wait()
+				deadline = os.clock() + 0.002
+				count += 1
+			end
+			if not State.Running or (valid and not valid()) then
+				return nil
+			end
+			local top = stack[#stack]
+			top.index += 1
+			local node = top.nodes[top.index]
+			if not node then
+				table.remove(stack)
+			elseif node:IsDescendantOf(root) then
+				local children = node:GetChildren()
+				if #children > 0 then
+					table.insert(stack, { nodes = children, index = 0 })
+				end
+				count += 1
+				return count, node
+			end
+		end
+		return nil
+	end
+end
+function Env.VehicleSeats(partial: boolean?)
 	if not Env.SeatIndex then
 		local seats = {}
 		Env.SeatIndex = seats
@@ -3624,11 +3678,18 @@ function Env.VehicleSeats()
 		TrackConn(workspace.DescendantRemoving:Connect(function(obj)
 			seats[obj] = nil
 		end))
-		for _, obj in ipairs(workspace:GetDescendants()) do
-			add(obj)
-		end
+		Env.SeatScan = true
+		task.spawn(function()
+			for _, obj in Env.WalkTree(workspace) do
+				add(obj)
+			end
+			Env.SeatScan = false
+		end)
 	end
-	return Env.SeatIndex
+	while not partial and Env.SeatScan and State.Running do
+		task.wait()
+	end
+	return Env.SeatIndex or {}
 end
 
 Env.SeatOverrides = setmetatable({}, { __mode = "k" })
@@ -3640,6 +3701,10 @@ function Env.RestoreSeats()
 	end
 	table.clear(Env.SeatOverrides)
 end
+-- Set LegacyMigration to false to skip automatic v45 imports.
+Env.LegacyMigration = true
+Env.PlaceSettings = { SpeedLimit = 500 }
+
 local GP = { _cameraListeners = {} }
 GP.OnCameraChanged = function(fn)
 	if type(fn) ~= "function" then
@@ -5078,6 +5143,9 @@ function Env.SetHUDElementVisible(obj: GuiObject?, shouldShow: boolean): boolean
 	return vis
 end
 function Env.RefreshHUD()
+	if Env.IsHUDHidden() and Env.HideDrawing then
+		Env.HideDrawing()
+	end
 	for obj, on in pairs(Env.HUDRequests) do
 		if obj.Parent then
 			Env.SetHUDElementVisible(obj, on)
@@ -5115,10 +5183,10 @@ GP.player = player
 GP.mouse = mouse
 GP.CONSTANTS = CONSTANTS
 GP.Layout = Layout
-GP.Env = Env
+GP.Env = Env :: GameEnvironment
 GP.Brand = Brand
 GP.Colors = Colors
-GP.State = State
+GP.State = State :: GameState
 GP.UI = UI
 GP.Runtime = Runtime
 GP.TrackConn = TrackConn
@@ -5142,10 +5210,11 @@ GP.updateHitboxes = updateHitboxes
 GP.UpdateWeaponScale = UpdateWeaponScale
 GP.CleanupAll = CleanupAll
 
+type GameProContext = typeof(GP)
 local __BUNDLE_MODULES = {}
 
 -- GamePro V47 // ui/icons.lua (Vector Icon Engine)
-__BUNDLE_MODULES["ui/icons"] = function(GP)
+__BUNDLE_MODULES["ui/icons"] = function(GP: GameProContext)
 	local Runtime, TrackConn = GP.Runtime, GP.TrackConn
 	local camera = GP.camera
 	GP.OnCameraChanged(function(c)
@@ -5705,7 +5774,7 @@ __BUNDLE_MODULES["ui/icons"] = function(GP)
 end
 
 -- GamePro V47 // ui/setup.lua (ScreenGui, Loader, Overlays, Windows & HSV Color Picker)
-__BUNDLE_MODULES["ui/setup"] = function(GP)
+__BUNDLE_MODULES["ui/setup"] = function(GP: GameProContext)
 	local Version, Startup, Svc, player, Layout, Env, Colors, State, UI =
 		GP.Version, GP.Startup, GP.Svc, GP.player, GP.Layout, GP.Env, GP.Colors, GP.State, GP.UI
 	local Runtime, TrackConn, DragController, corner, stroke, tween, Icons, CleanupAll =
@@ -7034,7 +7103,7 @@ __BUNDLE_MODULES["ui/setup"] = function(GP)
 end
 
 -- GamePro V47 // ui/widgets.lua (Notifications, Widget Builders, Category Factory & Floating Settings)
-__BUNDLE_MODULES["ui/widgets"] = function(GP)
+__BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 	local Svc, player, CONSTANTS, Layout, Env, Colors, State, UI =
 		GP.Svc, GP.player, GP.CONSTANTS, GP.Layout, GP.Env, GP.Colors, GP.State, GP.UI
 	local Runtime, TrackConn, DragController, RegisterConfigWidget, corner, stroke, tween, Icons =
@@ -7071,6 +7140,10 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP)
 		nType = nType or "Info"
 		title = tostring(title or "GamePro")
 		msg = tostring(msg or "")
+		if Env.LocalText then
+			title = Env.LocalText(title)
+			msg = Env.LocalText(msg)
+		end
 		Env.NoticeHistory = Env.NoticeHistory or {}
 		table.insert(Env.NoticeHistory, tostring(title) .. ": " .. tostring(msg))
 		if #Env.NoticeHistory > 25 then
@@ -7460,6 +7533,70 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP)
 
 	-- Display strings stay independent of profile keys and widget lookup.
 	Env.LabelTranslations = {
+		["Sichtprüfung Zielkamera"] = { "Sichtprüfung Zielkamera", "Check line of sight for aim camera" },
+		["Sichtprüfung Zielvorschau"] = { "Sichtprüfung Zielvorschau", "Check line of sight for preview" },
+		["Admin-Markierungen prüfen"] = { "Admin-Markierungen prüfen", "Check admin markers" },
+		["Native Linien (Drawing)"] = { "Native Linien (Drawing)", "Native lines (Drawing)" },
+		["Punktabstand"] = { "Punktabstand", "Waypoint spacing" },
+		["Route aufnehmen"] = { "Route aufnehmen", "Record route" },
+		["Endlosschleife"] = { "Endlosschleife", "Loop route" },
+		["Fahrzeug steuern"] = { "Fahrzeug steuern", "Drive vehicle" },
+		["Reisetempo"] = { "Reisetempo", "Travel speed" },
+		["Route abfahren oder laufen"] = { "Route abfahren oder laufen", "Follow route" },
+		["Profil"] = { "Profil", "Profile" },
+		["Profil laden"] = { "Profil laden", "Load profile" },
+		["RemoteEvents · Empfang"] = { "RemoteEvents · Empfang", "RemoteEvents · Incoming" },
+		["Remote-Monitor"] = { "Remote-Monitor", "Remote monitor" },
+		["Tempo als Ortslimit speichern"] = { "Tempo als Ortslimit speichern", "Save speed as place limit" },
+		["Ortsprofil gespeichert."] = { "Ortsprofil gespeichert.", "Place profile saved." },
+		["Laden fehlgeschlagen"] = { "Laden fehlgeschlagen", "Load failed" },
+		["Zeitlimit erreicht."] = { "Zeitlimit erreicht.", "Time limit reached." },
+		["Fahrersitz erforderlich."] = { "Fahrersitz erforderlich.", "Driver seat required." },
+		["Aufnahme zuerst beenden."] = { "Aufnahme zuerst beenden.", "Stop recording first." },
+		["Mindestens zwei Punkte erforderlich."] = {
+			"Mindestens zwei Punkte erforderlich.",
+			"At least two waypoints required.",
+		},
+		["3D-Routenvorschau"] = { "3D-Routenvorschau", "3D route preview" },
+		["Route starten"] = { "Route starten", "Start route" },
+		["Stopp"] = { "Stopp", "Stop" },
+		["Nur gewählte Gruppe"] = { "Nur gewählte Gruppe", "Selected group only" },
+		["Pause pro Punkt"] = { "Pause pro Punkt", "Pause at waypoint" },
+		["Filter Ignore Admin"] = { "Admins ausschließen", "Ignore admins" },
+		["Target Filters"] = { "Zielfilter", "Target filters" },
+		["Silent Target Filters"] = { "Filter für Zielvorschau", "Preview target filters" },
+		["Enable Zielvorschau"] = { "Zielvorschau aktivieren", "Enable target preview" },
+		["Zielkamera Core & Smoothing"] = { "Zielkamera und Glättung", "Aim camera and smoothing" },
+		["Target Lock"] = { "Ziel fixieren", "Target lock" },
+		["Max Distance"] = { "Maximale Entfernung", "Maximum distance" },
+		["Draw Line to Target"] = { "Linie zum Ziel", "Draw line to target" },
+		["Filter Target Players"] = { "Spieler einbeziehen", "Include players" },
+		["Filter Target NPC"] = { "NPCs einbeziehen", "Include NPCs" },
+		["Filter Target Friends"] = { "Freunde einbeziehen", "Include friends" },
+		["Filter Ignore Dead"] = { "Tote ausschließen", "Ignore dead characters" },
+		["Filter Ignore Rolling"] = { "Rollende Figuren ausschließen", "Ignore rolling characters" },
+		["Filter Ignore Invisible"] = { "Unsichtbare ausschließen", "Ignore invisible characters" },
+		["X-Ray Vision"] = { "Röntgensicht", "X-ray vision" },
+		["Hide Small Map Props (FPS Boost)"] = { "Kleine Objekte ausblenden", "Hide small map objects" },
+		["ESP Update Interval"] = { "ESP-Aktualisierungsintervall", "ESP update interval" },
+		["Export Share-Code"] = { "Profilcode erstellen", "Export share code" },
+		["Import Share-Code"] = { "Profilcode laden", "Import share code" },
+		["Base64 Share-Code exported!"] = { "Profilcode erstellt.", "Share code created." },
+		["Share-Code imported!"] = { "Profilcode geladen.", "Share code loaded." },
+		["Invalid Share-Code."] = { "Ungültiger Profilcode.", "Invalid share code." },
+		["Profiles"] = { "Profile", "Profiles" },
+		["Events"] = { "Ereignisse", "Events" },
+		["Combat"] = { "Kampf", "Combat" },
+		["Visuals"] = { "Darstellung", "Visuals" },
+		["Player"] = { "Spieler", "Player" },
+		["Vehicle"] = { "Fahrzeug", "Vehicle" },
+		["Tools"] = { "Werkzeuge", "Tools" },
+		["Settings"] = { "Einstellungen", "Settings" },
+		["Configs"] = { "Konfigurationen", "Configurations" },
+		["Performance"] = { "Leistung", "Performance" },
+		["Auto-Potato (Adaptive FPS-Automatik)"] = { "Leistung automatisch anpassen", "Adaptive performance" },
+		["Adaptive Performance Automatik"] = { "Automatische Leistungsanpassung", "Adaptive performance" },
+		["Ziel-FPS Grenze (Adaptive)"] = { "FPS-Untergrenze", "Minimum FPS" },
 		["Enable Zielkamera"] = { "Zielkamera aktivieren", "Enable aim camera" },
 		["Hitbox Targeting System"] = { "Zielbereiche", "Hitbox targeting" },
 		["Blickwinkel speichern"] = { "Blickwinkel speichern", "Save view" },
@@ -7499,6 +7636,10 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP)
 		["Show FOV"] = { "Sichtfeld anzeigen", "Show field of view" },
 	}
 	Env.TranslatedLabels = setmetatable({}, { __mode = "k" })
+	function Env.LocalText(key: string): string
+		local entry = Env.LabelTranslations[key]
+		return if entry then entry[if Env.Lang == "EN" then 2 else 1] else key
+	end
 	function Env.BindLabel(obj: TextLabel | TextButton, key: string)
 		local entry = Env.LabelTranslations[key]
 		if entry then
@@ -8574,12 +8715,12 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP)
 				tx.Size = UDim2.new(0, 0, 1, 0)
 				tx.AutomaticSize = Enum.AutomaticSize.X
 				tx.BackgroundTransparency = 1
-				tx.Text = tostring(bInfo.Text or "")
+				Env.BindLabel(tx, tostring(bInfo.Text or ""))
 				tx.Font = Enum.Font.GothamMedium
 				tx.TextSize = 11
 				tx.TextColor3 = Colors.TextMain
 			else
-				btn.Text = tostring(bInfo.Text or "")
+				Env.BindLabel(btn, tostring(bInfo.Text or ""))
 				btn.Font = Enum.Font.GothamMedium
 				btn.TextSize = 11
 				btn.TextColor3 = Colors.TextMain
@@ -8705,7 +8846,7 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP)
 		txtLbl.Size = UDim2.new(1, -38, 1, 0)
 		txtLbl.Position = UDim2.new(0, 36, 0, 0)
 		txtLbl.BackgroundTransparency = 1
-		txtLbl.Text = name
+		Env.BindLabel(txtLbl, name)
 		txtLbl.Font = Enum.Font.GothamMedium
 		txtLbl.TextSize = 12
 		txtLbl.TextColor3 = Colors.TextMuted
@@ -8806,7 +8947,7 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP)
 			sTxt.Size = UDim2.new(0, 0, 1, 0)
 			sTxt.AutomaticSize = Enum.AutomaticSize.X
 			sTxt.BackgroundTransparency = 1
-			sTxt.Text = subName
+			Env.BindLabel(sTxt, subName)
 			sTxt.Font = Enum.Font.GothamMedium
 			sTxt.TextSize = 11
 			sTxt.TextColor3 = Colors.TextMuted
@@ -9202,7 +9343,7 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP)
 end
 
 -- GamePro V47 // features/combat.lua (Zielkamera, Zielvorschau, Treffertest UI & Targeting Engine)
-__BUNDLE_MODULES["features/combat"] = function(GP)
+__BUNDLE_MODULES["features/combat"] = function(GP: GameProContext)
 	local Env, State, UI, resetHitboxes, Notify, CreateCategory =
 		GP.Env, GP.State, GP.UI, GP.resetHitboxes, GP.Notify, GP.CreateCategory
 	local camera = GP.camera
@@ -9349,6 +9490,13 @@ __BUNDLE_MODULES["features/combat"] = function(GP)
 
 		local gAimFilter = SubAim:AddGroupbox("Right", "v", "Target Filters")
 		gAimFilter.Frame.LayoutOrder = 3
+		gAimFilter:Toggle("Sichtprüfung Zielkamera", true, function(v)
+			State.AimWallCheck = v
+			Env.LockedZielkameraTarget = nil
+		end, { Gear = false })
+		gAimFilter:Toggle("Admin-Markierungen prüfen", false, function(v)
+			State.AdminMarkers = v
+		end, { Gear = false })
 		gAimFilter:Toggle("Filter Target Players", true, function(s)
 			State.AimFilterPlayers = s
 		end, { Gear = false })
@@ -9496,6 +9644,10 @@ __BUNDLE_MODULES["features/combat"] = function(GP)
 		end)
 
 		local gSilFilter = SubSilent:AddGroupbox("Right", "v", "Silent Target Filters")
+		gSilFilter:Toggle("Sichtprüfung Zielvorschau", true, function(v)
+			State.SilentWallCheck = v
+			Env.LockedSilentTarget = nil
+		end, { Gear = false })
 		gSilFilter:Toggle("Filter Target Players", true, function(s)
 			State.SilentFilterPlayers = s
 		end, { Gear = false })
@@ -9707,6 +9859,19 @@ __BUNDLE_MODULES["features/combat"] = function(GP)
 				return false
 			end
 			local uid = plr.UserId
+			if State.AdminMarkers then
+				if plr:GetAttribute("IsAdmin") == true then
+					return true
+				end
+				for _, holder in pairs({ plr, plr.Character, plr:FindFirstChildOfClass("Backpack") }) do
+					for _, name in ipairs({ "AdminTools", "AdminPanel", "AdminCommands" }) do
+						local item = holder:FindFirstChild(name)
+						if item and (item:IsA("Tool") or item:IsA("Folder")) then
+							return true
+						end
+					end
+				end
+			end
 			if adminCache[uid] ~= nil then
 				return adminCache[uid]
 			end
@@ -9794,7 +9959,7 @@ __BUNDLE_MODULES["features/combat"] = function(GP)
 			local nearestBone = (isSilent and State.SilentNearestBone == true)
 				or (not isSilent and State.AimNearestBone == true)
 			local boneNames = isSilent and GetEnabledSilentBones() or GetEnabledZielkameraBones()
-			local wallCheck = true
+			local wallCheck = if isSilent then State.SilentWallCheck else State.AimWallCheck
 			local viewportCenter = camera.ViewportSize * 0.5
 
 			local locked
@@ -9808,7 +9973,20 @@ __BUNDLE_MODULES["features/combat"] = function(GP)
 				local lPart = locked.Part
 				if lHum and lHum.Health > 0 and lPart and lPart.Parent then
 					local sp, onScr = camera:WorldToViewportPoint(lPart.Position)
-					if onScr then
+					if
+						onScr
+						and (not wallCheck or IsTargetVisible(locked.Char, lPart))
+						and (
+							not locked.Data
+							or PassesCombatFilters(
+								locked.Data,
+								lHum,
+								locked.Char:FindFirstChild("HumanoidRootPart"),
+								locked.Char:FindFirstChild("Head"),
+								isSilent
+							)
+						)
+					then
 						return {
 							Part = lPart,
 							Position = lPart.Position,
@@ -9986,7 +10164,7 @@ __BUNDLE_MODULES["features/combat"] = function(GP)
 end
 
 -- GamePro V47 // features/visuals.lua (Visuals UI & Pooled ESP / Radar / Arrows Engine)
-__BUNDLE_MODULES["features/visuals"] = function(GP)
+__BUNDLE_MODULES["features/visuals"] = function(GP: GameProContext)
 	local Svc, player, Layout, Env, Colors, State, UI, Runtime, TrackConn =
 		GP.Svc, GP.player, GP.Layout, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime, GP.TrackConn
 	local corner, stroke, isPartOfMyChar, CreateCategory = GP.corner, GP.stroke, GP.isPartOfMyChar, GP.CreateCategory
@@ -10135,6 +10313,73 @@ __BUNDLE_MODULES["features/visuals"] = function(GP)
 				end
 			end,
 		})
+		do
+			local lines = {}
+			local api = Drawing
+			function Env.HideNative(frame, remove)
+				local line = lines[frame]
+				if line then
+					pcall(function()
+						line.Visible = false
+						if remove then
+							line:Remove()
+						end
+					end)
+					if remove then
+						lines[frame] = nil
+					end
+				end
+			end
+			local function clear()
+				for frame in pairs(lines) do
+					Env.HideNative(frame, true)
+				end
+			end
+			Env.RegisterCleanup("Drawing", clear)
+			function Env.NativeLine(frame, x1, y1, x2, y2, color, width, fade)
+				if not State.NativeLines then
+					return false
+				end
+				if Env.IsHUDHidden() or (x1 - x2) ^ 2 + (y1 - y2) ^ 2 < 1 then
+					Env.HideNative(frame)
+					frame.Visible = false
+					return true
+				end
+				local ok = pcall(function()
+					local line = lines[frame]
+					if not line then
+						line = api.new("Line")
+						lines[frame] = line
+					end
+					line.From = Vector2.new(x1, y1)
+					line.To = Vector2.new(x2, y2)
+					line.Color = color
+					line.Thickness = width
+					line.Transparency = 1 - (fade or 0)
+					line.Visible = true
+				end)
+				if not ok then
+					State.NativeLines = false
+					clear()
+					return false
+				end
+				frame.Visible = false
+				return true
+			end
+			if api and type(api.new) == "function" then
+				gEsp:Toggle("Native Linien (Drawing)", false, function(v)
+					State.NativeLines = v
+					if not v then
+						clear()
+					end
+				end, { Gear = false })
+			end
+			Env.HideDrawing = function()
+				for f in pairs(lines) do
+					Env.HideNative(f)
+				end
+			end
+		end
 		gEsp:Toggle("Snaplines", false, function(s)
 			State.ESPTracers = s
 			if Env.ESPPatch then
@@ -10163,6 +10408,7 @@ __BUNDLE_MODULES["features/visuals"] = function(GP)
 			State.ChinaHat = s
 			if not s then
 				for i = 1, 16 do
+					Env.HideNative(Env.ChinaHatLines[i])
 					Env.ChinaHatLines[i].Visible = false
 				end
 			end
@@ -10307,8 +10553,11 @@ __BUNDLE_MODULES["features/visuals"] = function(GP)
 			local generation = Env.XRayGeneration
 			task.spawn(function()
 				if s then
-					local descendants = workspace:GetDescendants()
-					for i, obj in ipairs(descendants) do
+					for i, obj in
+						Env.WalkTree(workspace, function()
+							return State.XRayVision and generation == Env.XRayGeneration
+						end)
+					do
 						if not State.Running or not State.XRayVision or generation ~= Env.XRayGeneration then
 							break
 						end
@@ -10317,9 +10566,6 @@ __BUNDLE_MODULES["features/visuals"] = function(GP)
 								Env.xrayOriginal[obj] = obj.LocalTransparencyModifier
 							end
 							obj.LocalTransparencyModifier = 0.65
-						end
-						if i % 400 == 0 then
-							task.wait()
 						end
 					end
 				else
@@ -10579,6 +10825,9 @@ __BUNDLE_MODULES["features/visuals"] = function(GP)
 		end
 
 		local function SetLine(frame, x1, y1, x2, y2, col, thick)
+			if Env.NativeLine(frame, x1, y1, x2, y2, col, thick, 0) then
+				return
+			end
 			local dx, dy = x2 - x1, y2 - y1
 			local len = math.sqrt(dx * dx + dy * dy)
 			if len < 1 then
@@ -10752,6 +11001,7 @@ __BUNDLE_MODULES["features/visuals"] = function(GP)
 				and not Env.IsHUDHidden()
 				and Env.CachedChar
 				and Env.CachedChar:FindFirstChild("Head")
+				and not (Env.V52 and Env.V52.AutoPotatoActive)
 			then
 				local headPos = Env.CachedChar.Head.Position
 				local topWorld = headPos + Vector3.new(0, 1.85, 0)
@@ -10773,21 +11023,25 @@ __BUNDLE_MODULES["features/visuals"] = function(GP)
 						if v1 then
 							SetLine(Env.ChinaHatLines[i], top2D.X, top2D.Y, s1.X, s1.Y, hatCol, 1.4)
 						else
+							Env.HideNative(Env.ChinaHatLines[i])
 							Env.ChinaHatLines[i].Visible = false
 						end
 						if v1 and v2 then
 							SetLine(Env.ChinaHatLines[8 + i], s1.X, s1.Y, s2.X, s2.Y, hatCol, 1.4)
 						else
+							Env.HideNative(Env.ChinaHatLines[8 + i])
 							Env.ChinaHatLines[8 + i].Visible = false
 						end
 					end
 				else
 					for i = 1, 16 do
+						Env.HideNative(Env.ChinaHatLines[i])
 						Env.ChinaHatLines[i].Visible = false
 					end
 				end
 			else
 				for i = 1, 16 do
+					Env.HideNative(Env.ChinaHatLines[i])
 					Env.ChinaHatLines[i].Visible = false
 				end
 			end
@@ -10944,7 +11198,7 @@ __BUNDLE_MODULES["features/visuals"] = function(GP)
 end
 
 -- GamePro V47 // features/player.lua (Player/Self, Waypoints/Teleport, Spawner, Resources & V28 Self Tools)
-__BUNDLE_MODULES["features/player"] = function(GP)
+__BUNDLE_MODULES["features/player"] = function(GP: GameProContext)
 	local Svc, player, Env, Colors, State, UI, TrackConn, corner =
 		GP.Svc, GP.player, GP.Env, GP.Colors, GP.State, GP.UI, GP.TrackConn, GP.corner
 	local restoreNoclipCollision, updateZeroG, applyBodyMaterial, SetFakeLag, UpdateWeaponScale, Notify, CreateCategory, getTargetRoot =
@@ -11268,6 +11522,16 @@ __BUNDLE_MODULES["features/player"] = function(GP)
 		Env.HiddenGroups = Env.HiddenGroups or {}
 		Env.PointGroup = "Allgemein"
 		function Env.StopRoute()
+			local r = Env.Route
+			if r and r.continuous then
+				if r.seat and r.seat.Parent then
+					r.seat.ThrottleFloat = 0
+					r.seat.SteerFloat = 0
+				elseif r.hum and r.hum.Parent then
+					r.hum.WalkSpeed = r.original
+					r.hum:Move(Vector3.zero)
+				end
+			end
 			Env.Route = nil
 		end
 		function Env.RefreshPoints()
@@ -11448,7 +11712,11 @@ __BUNDLE_MODULES["features/player"] = function(GP)
 			local revision = propRevision
 			task.spawn(function()
 				local hidden = 0
-				for i, obj in ipairs(workspace:GetDescendants()) do
+				for i, obj in
+					Env.WalkTree(workspace, function()
+						return revision == propRevision
+					end)
+				do
 					if not State.Running or revision ~= propRevision then
 						return
 					end
@@ -11458,9 +11726,6 @@ __BUNDLE_MODULES["features/player"] = function(GP)
 						end
 						obj.LocalTransparencyModifier = 1
 						hidden += 1
-					end
-					if i % 400 == 0 then
-						task.wait()
 					end
 				end
 				if not State.Running or revision ~= propRevision then
@@ -11827,7 +12092,7 @@ __BUNDLE_MODULES["features/player"] = function(GP)
 end
 
 -- GamePro V47 // features/vehicle.lua (Vehicle Mods, Auto-Flip & Boosts)
-__BUNDLE_MODULES["features/vehicle"] = function(GP)
+__BUNDLE_MODULES["features/vehicle"] = function(GP: GameProContext)
 	local Svc, Env, State, TrackConn, Notify, CreateCategory =
 		GP.Svc, GP.Env, GP.State, GP.TrackConn, GP.Notify, GP.CreateCategory
 
@@ -11992,7 +12257,7 @@ __BUNDLE_MODULES["features/vehicle"] = function(GP)
 end
 
 -- GamePro V47 // features/online.lua (Online Player List, Inspector & Reconnect Tools)
-__BUNDLE_MODULES["features/online"] = function(GP)
+__BUNDLE_MODULES["features/online"] = function(GP: GameProContext)
 	local Svc, player, Env, Colors, State, UI, TrackConn, corner =
 		GP.Svc, GP.player, GP.Env, GP.Colors, GP.State, GP.UI, GP.TrackConn, GP.corner
 	local Icons, IsFriendCached, Notify, CreateCategory = GP.Icons, GP.IsFriendCached, GP.Notify, GP.CreateCategory
@@ -12589,7 +12854,7 @@ __BUNDLE_MODULES["features/online"] = function(GP)
 end
 
 -- GamePro V47 // features/tools.lua
-__BUNDLE_MODULES["features/tools"] = function(GP)
+__BUNDLE_MODULES["features/tools"] = function(GP: GameProContext)
 	local Layout, Env, Brand, Colors, State, UI, Runtime, TrackConn =
 		GP.Layout, GP.Env, GP.Brand, GP.Colors, GP.State, GP.UI, GP.Runtime, GP.TrackConn
 	local corner, stroke, Icons, applyBodyMaterial, GetAllEntities, CleanupAll, playUISound, Notify =
@@ -12611,6 +12876,129 @@ __BUNDLE_MODULES["features/tools"] = function(GP)
 		local CatEv = CreateCategory("E", "Events")
 		local Sub1 = CatEv:AddSubTab("E", "Events")
 		local gEv = Sub1:AddGroupbox("Left", "E", "GamePro / Events")
+		do
+			local box = Sub1:AddGroupbox("Right", "E", "RemoteEvents · Empfang")
+			local filter = Instance.new("TextBox", box.Frame)
+			filter.Size = UDim2.new(1, -20, 0, 26)
+			filter.Text = ""
+			filter.PlaceholderText = "Filter · RemoteEvent"
+			filter.ClearTextOnFocus = false
+			filter.TextColor3 = Colors.TextMain
+			filter.BackgroundColor3 = Colors.ElementBg
+			local out = Instance.new("TextLabel", box.Frame)
+			out.Size = UDim2.new(1, -20, 0, 175)
+			out.Text = ""
+			out.Font = Enum.Font.Code
+			out.TextSize = 11
+			out.TextColor3 = Colors.TextMain
+			out.BackgroundTransparency = 1
+			out.TextXAlignment = Enum.TextXAlignment.Left
+			out.ClipsDescendants = true
+			local service = game:GetService("CollectionService")
+			local listeners, stats = {}, {}
+			local enabled = false
+			local age = 0
+			local function detach(obj)
+				if listeners[obj] then
+					listeners[obj]:Disconnect()
+					listeners[obj] = nil
+				end
+				stats[obj] = nil
+			end
+			local function attach(obj)
+				if not enabled or listeners[obj] or not obj:IsA("RemoteEvent") then
+					return
+				end
+				local row = { hits = 0, bytes = 0 }
+				stats[obj] = row
+				listeners[obj] = obj.OnClientEvent:Connect(function(...)
+					row.hits += 1
+					local remaining = 128
+					local function estimate(v, depth)
+						remaining -= 1
+						if type(v) == "string" then
+							return #v
+						end
+						if type(v) == "boolean" then
+							return 1
+						end
+						if typeof(v) == "Vector3" then
+							return 12
+						end
+						if typeof(v) == "CFrame" then
+							return 48
+						end
+						if type(v) == "table" and depth < 4 then
+							local size = 0
+							for k, x in pairs(v) do
+								if remaining < 2 then
+									break
+								end
+								size += estimate(k, depth + 1) + estimate(x, depth + 1)
+							end
+							return size
+						end
+						return 8
+					end
+					for i = 1, math.min(128, select("#", ...)) do
+						if remaining <= 0 then
+							break
+						end
+						row.bytes += estimate(select(i, ...), 0)
+					end
+				end)
+			end
+			local function stop()
+				enabled = false
+				for obj in pairs(listeners) do
+					detach(obj)
+				end
+				out.Text = ""
+			end
+			Env.RegisterCleanup("RemoteMetrics", stop)
+			TrackConn(service:GetInstanceAddedSignal("GameProMonitor"):Connect(attach))
+			TrackConn(service:GetInstanceRemovedSignal("GameProMonitor"):Connect(detach))
+			box:Toggle("Remote-Monitor", false, function(on)
+				stop()
+				enabled = on
+				age = 0
+				if on then
+					for _, obj in ipairs(service:GetTagged("GameProMonitor")) do
+						attach(obj)
+					end
+				end
+			end, { Gear = false })
+			TrackConn(Env.OnHeartbeat("RemoteMetrics", function(dt)
+				if not enabled then
+					return
+				end
+				age += dt
+				if age < 1 then
+					return
+				end
+				local rows = {}
+				for obj, row in pairs(stats) do
+					if obj.Name:lower():find(filter.Text:lower(), 1, true) then
+						table.insert(
+							rows,
+							string.format(
+								"%-15s %5.1f/s ~%d B/s",
+								obj.Name:sub(1, 15),
+								row.hits / age,
+								math.floor(row.bytes / age)
+							)
+						)
+					end
+					row.hits = 0
+					row.bytes = 0
+				end
+				table.sort(rows)
+				out.Text = if #rows == 0
+					then "Tag: GameProMonitor"
+					else table.concat(rows, "\n", 1, math.min(11, #rows))
+				age = 0
+			end, 0.5, 0.2))
+		end
 
 		local spyLbl = Instance.new("TextLabel", gEv.Frame)
 		spyLbl.Size = UDim2.new(1, -24, 0, 180)
@@ -13588,7 +13976,7 @@ __BUNDLE_MODULES["features/tools"] = function(GP)
 end
 
 -- GamePro V47 // features/extras/v24_v26.lua (V24 Studio+, V25 Control Center & V26 Interface)
-__BUNDLE_MODULES["features/extras/v24_v26"] = function(GP)
+__BUNDLE_MODULES["features/extras/v24_v26"] = function(GP: GameProContext)
 	local Startup, Svc, player, Layout, Env, Brand, Colors, State =
 		GP.Startup, GP.Svc, GP.player, GP.Layout, GP.Env, GP.Brand, GP.Colors, GP.State
 	local UI, TrackConn, DragController, corner, stroke, Icons, Notify, ApplyAccent =
@@ -15595,7 +15983,7 @@ __BUNDLE_MODULES["features/extras/v24_v26"] = function(GP)
 end
 
 -- GamePro V47 // features/esp_builder.lua (V27 Standalone Visual ESP Builder)
-__BUNDLE_MODULES["features/esp_builder"] = function(GP)
+__BUNDLE_MODULES["features/esp_builder"] = function(GP: GameProContext)
 	local Svc, player, Layout, Env, Colors, State, UI, Runtime =
 		GP.Svc, GP.player, GP.Layout, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime
 	local TrackConn, DragController, corner, stroke, Icons, Notify, CreateCategory =
@@ -15968,12 +16356,14 @@ __BUNDLE_MODULES["features/esp_builder"] = function(GP)
 			return n
 		end
 		local function hide(n)
+			Env.HideNative(n.Tracer)
 			n.Root.Visible = false
 			if n.Highlight then
 				n.Highlight.Enabled = false
 			end
 		end
 		local function destroy(n)
+			Env.HideNative(n.Tracer, true)
 			n.Root:Destroy()
 			if n.Highlight then
 				n.Highlight:Destroy()
@@ -16250,7 +16640,7 @@ __BUNDLE_MODULES["features/esp_builder"] = function(GP)
 				end
 				n.BonesVisible = false
 			end
-			if C.Tracer then
+			if C.Tracer and not (Env.V52 and Env.V52.AutoPotatoActive) then
 				local parent = n.Root.Parent
 				local vw, vh = parent.AbsoluteSize.X, parent.AbsoluteSize.Y
 				if n.Preview then
@@ -16258,8 +16648,22 @@ __BUNDLE_MODULES["features/esp_builder"] = function(GP)
 					vh = vh / math.max(UI.masterScale.Scale, 0.05)
 				end
 				local ty = C.TracerOrigin == "Top" and 0 or (C.TracerOrigin == "Center" and vh / 2 or vh)
-				line(n.Tracer, vw / 2, ty, bx + bw / 2, by + bh, C.TracerColor, thick, alpha)
-			elseif n.Tracer.Visible then
+				if
+					n.Preview or not Env.NativeLine(
+						n.Tracer,
+						vw / 2,
+						ty,
+						bx + bw / 2,
+						by + bh,
+						C.TracerColor,
+						thick,
+						alpha
+					)
+				then
+					line(n.Tracer, vw / 2, ty, bx + bw / 2, by + bh, C.TracerColor, thick, alpha)
+				end
+			else
+				Env.HideNative(n.Tracer)
 				n.Tracer.Visible = false
 			end
 		end
@@ -18167,7 +18571,7 @@ __BUNDLE_MODULES["features/esp_builder"] = function(GP)
 end
 
 -- GamePro V47 // config/manager.lua (JSON Serialization, Share-Codes, Diff & Profile UI)
-__BUNDLE_MODULES["config/manager"] = function(GP)
+__BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 	local Svc, player, Env, Colors, State, UI, Runtime, corner =
 		GP.Svc, GP.player, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime, GP.corner
 	local stroke, playUISound, Notify, addBottomBorder, CreateCategory =
@@ -18198,6 +18602,7 @@ __BUNDLE_MODULES["config/manager"] = function(GP)
 				Positions = {},
 				AutoLoad = State.AutoLoadConfig,
 			}
+			snapshot.PlaceRules = { Id = tostring(game.PlaceId), SpeedLimit = Env.PlaceSettings.SpeedLimit }
 			snapshot.Movement = {
 				DefaultSpeed = not Env.WalkSpeedTouched,
 				DefaultJump = not Env.JumpPowerTouched,
@@ -18800,6 +19205,16 @@ __BUNDLE_MODULES["config/manager"] = function(GP)
 					if camera then
 						camera.FieldOfView = State.BaseFOV
 					end
+				end
+			end
+			if
+				type(decoded.PlaceRules) == "table"
+				and decoded.PlaceRules.Id == tostring(game.PlaceId)
+				and Runtime.Finite(decoded.PlaceRules.SpeedLimit)
+			then
+				Env.PlaceSettings.SpeedLimit = math.clamp(decoded.PlaceRules.SpeedLimit, 4, 500)
+				if State.WalkSpeed > Env.PlaceSettings.SpeedLimit then
+					Env.SetMovement("WalkSpeed", Env.PlaceSettings.SpeedLimit)
 				end
 			end
 			if decoded.AutoLoad ~= nil then
@@ -19896,6 +20311,80 @@ __BUNDLE_MODULES["config/manager"] = function(GP)
 			)
 		end
 		Env.StyleEncode, Env.StyleDecode = b64Encode, b64Decode
+		-- GP58: literal runs or non-overlapping LZ references, followed by Base64.
+		function Env.PackProfile(raw: string): string
+			assert(#raw <= 524288)
+			local out, seen = {}, {}
+			local i, start = 1, 1
+			local function literals()
+				while start < i do
+					local n = math.min(128, i - start)
+					table.insert(out, string.char(n - 1) .. raw:sub(start, start + n - 1))
+					start += n
+				end
+			end
+			while i <= #raw do
+				local k = raw:sub(i, i + 3)
+				local prev = seen[k]
+				seen[k] = i
+				local n = 0
+				if prev and i - prev <= 65535 then
+					local limit = math.min(131, i - prev, #raw - i + 1)
+					while n < limit and raw:byte(i + n) == raw:byte(prev + n) do
+						n += 1
+					end
+				end
+				if n >= 4 then
+					literals()
+					local d = i - prev
+					table.insert(out, string.char(n + 124, math.floor(d / 256), d % 256))
+					i += n
+					start = i
+				else
+					i += 1
+				end
+			end
+			literals()
+			local blob = table.concat(out)
+			return "GP58:" .. GP.Runtime.SHA256(raw):sub(1, 12) .. ":" .. b64Encode(blob)
+		end
+		function Env.UnpackProfile(code: string): string
+			assert(#code <= 800000)
+			code = code:gsub("%s", "")
+			if not code:match("^GP58:") then
+				return b64Decode((code:gsub("^GP32:", "")))
+			end
+			local digest, body = code:match("^GP58:(%x+):([%w+/=]+)$")
+			assert(digest and #digest == 12 and #body % 4 == 0)
+			local blob = b64Decode(body)
+			assert(b64Encode(blob) == body)
+			local bytes = {}
+			local p = 1
+			while p <= #blob do
+				local tag = blob:byte(p)
+				p += 1
+				if tag < 128 then
+					assert(p + tag <= #blob)
+					for j = p, p + tag do
+						table.insert(bytes, blob:sub(j, j))
+					end
+					p += tag + 1
+				else
+					assert(p + 1 <= #blob)
+					local d = blob:byte(p) * 256 + blob:byte(p + 1)
+					p += 2
+					local n = tag - 124
+					assert(d >= n and d <= #bytes)
+					for _ = 1, n do
+						table.insert(bytes, bytes[#bytes - d + 1])
+					end
+				end
+				assert(#bytes <= 524288)
+			end
+			local raw = table.concat(bytes)
+			assert(GP.Runtime.SHA256(raw):sub(1, 12) == digest)
+			return raw
+		end
 
 		gCfgRight:Section("Quick Presets (" .. GP.Version.Tag .. ")")
 		gCfgRight:ButtonRow({
@@ -19942,7 +20431,7 @@ __BUNDLE_MODULES["config/manager"] = function(GP)
 			{
 				Text = "Export Share-Code",
 				OnClick = function()
-					local code = "GP32:" .. b64Encode(SerializeCurrentConfig())
+					local code = Env.PackProfile(SerializeCurrentConfig())
 					if newNameInput then
 						newNameInput.Text = code
 					end
@@ -19954,9 +20443,9 @@ __BUNDLE_MODULES["config/manager"] = function(GP)
 				Text = "Import Share-Code",
 				OnClick = function()
 					local raw = newNameInput and newNameInput.Text or ""
-					raw = raw:gsub("^GP32:", "")
-					local okDec, json = pcall(b64Decode, raw)
-					if okDec and ApplySerializedConfig(json) then
+
+					local okDec, json = pcall(Env.UnpackProfile, raw)
+					if okDec and type(json) == "string" and ApplySerializedConfig(json) then
 						Notify("Configs", "Share-Code imported!", "Success")
 					else
 						Notify("Configs", "Invalid Share-Code.", "Warn")
@@ -20109,134 +20598,144 @@ __BUNDLE_MODULES["config/manager"] = function(GP)
 			return profDir .. "/" .. idPart .. ".json", tostring(cfg.Name)
 		end
 		-- Bug 14 & Bug 27 Fix: Vollstaendige, idempotente Migration mit strikter Lesefehler-Pruefung fuer Quelle & Ziel
-		Env.MigrateLegacyProfiles = function(fsOverride)
-			local fs = fsOverride or GP.Exec
-			local report = { Migrated = {}, Skipped = {}, Failed = {} }
-			if not fs or not fs.HasFS then
-				return 0, report
-			end
-			local legacyDir = fs.LegacyFolder or "GamePro_v45"
-			local profDir = fs.ProfilesFolder or "GamePro/profiles"
-			local bakDir = fs.BackupsFolder or "GamePro/backups"
-			local layDir = fs.LayoutsFolder or "GamePro/layouts"
-			local migrated = 0
+		__BUNDLE_MODULES["optional/migration_v45"] = function(GP: GameProContext)
+			local function migrateV45(fsOverride)
+				local fs = fsOverride or GP.Exec
+				local report = { Migrated = {}, Skipped = {}, Failed = {} }
+				if not fs or not fs.HasFS then
+					return 0, report
+				end
+				local legacyDir = fs.LegacyFolder or "GamePro_v45"
+				local profDir = fs.ProfilesFolder or "GamePro/profiles"
+				local bakDir = fs.BackupsFolder or "GamePro/backups"
+				local layDir = fs.LayoutsFolder or "GamePro/layouts"
+				local migrated = 0
 
-			local function copyVerified(srcPath, dstPath)
-				local oldRaw, oldStatus = fs.LoadFile(srcPath)
-				if oldStatus == "NOT_FOUND" then
-					return
-				end
-				if oldStatus ~= "OK" or type(oldRaw) ~= "string" then
-					table.insert(report.Failed, srcPath .. " (source_" .. tostring(oldStatus or "error") .. ")")
-					return
-				end
-				local existingNew, newStatus = fs.LoadFile(dstPath)
-				if newStatus == "OK" then
-					table.insert(report.Skipped, dstPath)
-					return
-				end
-				if newStatus ~= "NOT_FOUND" then
-					table.insert(report.Failed, dstPath .. " (target_" .. tostring(newStatus or "error") .. ")")
-					return
-				end
-				local okW = fs.SaveFile(dstPath, oldRaw)
-				local readBack = okW and fs.LoadFile(dstPath) or nil
-				if okW and readBack == oldRaw then
-					migrated += 1
-					table.insert(report.Migrated, dstPath)
-				else
-					table.insert(report.Failed, dstPath .. " (write_verify_failed)")
-				end
-			end
-
-			-- 1. Bekannte Standard- und Systemdateien
-			local knownMap = {
-				{ legacyDir .. "/profile.json", fs.ProfileFile or (profDir .. "/profile.json") },
-				{ legacyDir .. "/default.json", fs.DefaultFile or (profDir .. "/default.json") },
-				{
-					legacyDir .. "/place_" .. tostring(game.PlaceId) .. ".json",
-					fs.PlaceFile or (profDir .. "/place_" .. tostring(game.PlaceId) .. ".json"),
-				},
-				{ legacyDir .. "/f2_layout.json", layDir .. "/f2_layout.json" },
-				{ legacyDir .. "/f2_layout.bak.json", layDir .. "/f2_layout.bak.json" },
-				{ legacyDir .. "/esp_layout.json", fs.ESPFile or (layDir .. "/esp_layout.json") },
-				{ legacyDir .. "/panic_backup.json", fs.PanicFile or (bakDir .. "/panic_backup.json") },
-				{ legacyDir .. "/backup_last.json", fs.BackupFile or (bakDir .. "/backup_last.json") },
-			}
-			local handled = {}
-			for _, pair in ipairs(knownMap) do
-				handled[pair[1]] = true
-				copyVerified(pair[1], pair[2])
-			end
-
-			-- 2. Alle weiteren benutzerdefinierten Profile & Backups via listfiles
-			if type(fs.listfiles) == "function" then
-				local okList, files = pcall(fs.listfiles, legacyDir)
-				if okList and type(files) == "table" then
-					for _, rawPath in ipairs(files) do
-						if type(rawPath) == "string" then
-							local norm = rawPath:gsub("\\", "/"):gsub("^%./", "")
-							local base = norm:match("([^/]+)$")
-							if base and base:lower():match("%.json$") then
-								local fullSrc = legacyDir .. "/" .. base
-								if not handled[fullSrc] then
-									local low = base:lower()
-									local dstDir = profDir
-									if
-										low:match("^bak_")
-										or low:match("^corrupt_")
-										or low:match("^backup_")
-										or low:match("^panic_")
-									then
-										dstDir = bakDir
-									elseif low:match("layout") then
-										dstDir = layDir
-									end
-									copyVerified(fullSrc, dstDir .. "/" .. base)
-								end
-							end
-						end
+				local function copyVerified(srcPath, dstPath)
+					local oldRaw, oldStatus = fs.LoadFile(srcPath)
+					if oldStatus == "NOT_FOUND" then
+						return
+					end
+					if oldStatus ~= "OK" or type(oldRaw) ~= "string" then
+						table.insert(report.Failed, srcPath .. " (source_" .. tostring(oldStatus or "error") .. ")")
+						return
+					end
+					local existingNew, newStatus = fs.LoadFile(dstPath)
+					if newStatus == "OK" then
+						table.insert(report.Skipped, dstPath)
+						return
+					end
+					if newStatus ~= "NOT_FOUND" then
+						table.insert(report.Failed, dstPath .. " (target_" .. tostring(newStatus or "error") .. ")")
+						return
+					end
+					local okW = fs.SaveFile(dstPath, oldRaw)
+					local readBack = okW and fs.LoadFile(dstPath) or nil
+					if okW and readBack == oldRaw then
+						migrated += 1
+						table.insert(report.Migrated, dstPath)
+					else
+						table.insert(report.Failed, dstPath .. " (write_verify_failed)")
 					end
 				end
 
-				-- 3. Bug 76 Fix: V54.1-Dateinamen (prof_X_Y_Name.json -> prof_X_Y.json) & zugehoerige Backups migrieren
-				local okProfList, profFiles = pcall(fs.listfiles, profDir)
-				if okProfList and type(profFiles) == "table" then
-					for _, rawPath in ipairs(profFiles) do
-						if type(rawPath) == "string" then
-							local norm = rawPath:gsub("\\", "/"):gsub("^%./", "")
-							local base = norm:match("([^/]+)$")
-							if base then
-								local idPart, extraName = base:match("^(prof_%d+_%d+)_(.+)%.json$")
-								if idPart and extraName and extraName ~= "" then
-									copyVerified(profDir .. "/" .. base, profDir .. "/" .. idPart .. ".json")
-								end
-							end
-						end
-					end
+				-- 1. Bekannte Standard- und Systemdateien
+				local knownMap = {
+					{ legacyDir .. "/profile.json", fs.ProfileFile or (profDir .. "/profile.json") },
+					{ legacyDir .. "/default.json", fs.DefaultFile or (profDir .. "/default.json") },
+					{
+						legacyDir .. "/place_" .. tostring(game.PlaceId) .. ".json",
+						fs.PlaceFile or (profDir .. "/place_" .. tostring(game.PlaceId) .. ".json"),
+					},
+					{ legacyDir .. "/f2_layout.json", layDir .. "/f2_layout.json" },
+					{ legacyDir .. "/f2_layout.bak.json", layDir .. "/f2_layout.bak.json" },
+					{ legacyDir .. "/esp_layout.json", fs.ESPFile or (layDir .. "/esp_layout.json") },
+					{ legacyDir .. "/panic_backup.json", fs.PanicFile or (bakDir .. "/panic_backup.json") },
+					{ legacyDir .. "/backup_last.json", fs.BackupFile or (bakDir .. "/backup_last.json") },
+				}
+				local handled = {}
+				for _, pair in ipairs(knownMap) do
+					handled[pair[1]] = true
+					copyVerified(pair[1], pair[2])
 				end
-				local okBakList, bakFiles = pcall(fs.listfiles, bakDir)
-				if okBakList and type(bakFiles) == "table" then
-					for _, rawPath in ipairs(bakFiles) do
-						if type(rawPath) == "string" then
-							local norm = rawPath:gsub("\\", "/"):gsub("^%./", "")
-							local base = norm:match("([^/]+)$")
-							if base then
-								local prefix, idPart, extraName = base:match("^(bak_[^_]*_?)(prof_%d+_%d+)_(.+)%.json$")
-								if prefix and idPart and extraName and extraName ~= "" then
-									copyVerified(bakDir .. "/" .. base, bakDir .. "/" .. prefix .. idPart .. ".json")
-								else
-									local idPart2, extraName2 = base:match("^(prof_%d+_%d+)_(.+)%.bak%.json$")
-									if idPart2 and extraName2 and extraName2 ~= "" then
-										copyVerified(bakDir .. "/" .. base, bakDir .. "/" .. idPart2 .. ".bak.json")
+
+				-- 2. Alle weiteren benutzerdefinierten Profile & Backups via listfiles
+				if type(fs.listfiles) == "function" then
+					local okList, files = pcall(fs.listfiles, legacyDir)
+					if okList and type(files) == "table" then
+						for _, rawPath in ipairs(files) do
+							if type(rawPath) == "string" then
+								local norm = rawPath:gsub("\\", "/"):gsub("^%./", "")
+								local base = norm:match("([^/]+)$")
+								if base and base:lower():match("%.json$") then
+									local fullSrc = legacyDir .. "/" .. base
+									if not handled[fullSrc] then
+										local low = base:lower()
+										local dstDir = profDir
+										if
+											low:match("^bak_")
+											or low:match("^corrupt_")
+											or low:match("^backup_")
+											or low:match("^panic_")
+										then
+											dstDir = bakDir
+										elseif low:match("layout") then
+											dstDir = layDir
+										end
+										copyVerified(fullSrc, dstDir .. "/" .. base)
 									end
 								end
 							end
 						end
 					end
+
+					-- 3. Bug 76 Fix: V54.1-Dateinamen (prof_X_Y_Name.json -> prof_X_Y.json) & zugehoerige Backups migrieren
+					local okProfList, profFiles = pcall(fs.listfiles, profDir)
+					if okProfList and type(profFiles) == "table" then
+						for _, rawPath in ipairs(profFiles) do
+							if type(rawPath) == "string" then
+								local norm = rawPath:gsub("\\", "/"):gsub("^%./", "")
+								local base = norm:match("([^/]+)$")
+								if base then
+									local idPart, extraName = base:match("^(prof_%d+_%d+)_(.+)%.json$")
+									if idPart and extraName and extraName ~= "" then
+										copyVerified(profDir .. "/" .. base, profDir .. "/" .. idPart .. ".json")
+									end
+								end
+							end
+						end
+					end
+					local okBakList, bakFiles = pcall(fs.listfiles, bakDir)
+					if okBakList and type(bakFiles) == "table" then
+						for _, rawPath in ipairs(bakFiles) do
+							if type(rawPath) == "string" then
+								local norm = rawPath:gsub("\\", "/"):gsub("^%./", "")
+								local base = norm:match("([^/]+)$")
+								if base then
+									local prefix, idPart, extraName =
+										base:match("^(bak_[^_]*_?)(prof_%d+_%d+)_(.+)%.json$")
+									if prefix and idPart and extraName and extraName ~= "" then
+										copyVerified(
+											bakDir .. "/" .. base,
+											bakDir .. "/" .. prefix .. idPart .. ".json"
+										)
+									else
+										local idPart2, extraName2 = base:match("^(prof_%d+_%d+)_(.+)%.bak%.json$")
+										if idPart2 and extraName2 and extraName2 ~= "" then
+											copyVerified(bakDir .. "/" .. base, bakDir .. "/" .. idPart2 .. ".bak.json")
+										end
+									end
+								end
+							end
+						end
+					end
 				end
+				return migrated, report
 			end
-			return migrated, report
+			return migrateV45
+		end
+		if Env.LegacyMigration then
+			Env.MigrateLegacyProfiles = __BUNDLE_MODULES["optional/migration_v45"](GP)
 		end
 		-- Bug 75 Fix: Migration laeuft ausschliesslich kontrolliert ueber Env.Bootstrap()
 
@@ -21781,6 +22280,33 @@ __BUNDLE_MODULES["config/manager"] = function(GP)
 		do
 			local fs = GP.Exec
 			local files = SubMgr:AddGroupbox("Left", "C", "Lokale JSON-Profile")
+			files:FullButton("Tempo als Ortslimit speichern", function()
+				if not fs or not fs.HasFS then
+					Notify("Profile", "Dateizugriff fehlt.", "Warn")
+					return
+				end
+				UI.ConfirmDialog(
+					"Place " .. game.PlaceId,
+					"Aktuelles Profil mit Tempo "
+						.. State.WalkSpeed
+						.. " als Obergrenze automatisch laden und vorhandenes Ortsprofil ersetzen?",
+					function()
+						local data = game:GetService("HttpService"):JSONDecode(SerializeCurrentConfig())
+						data.PlaceRules =
+							{ Id = tostring(game.PlaceId), SpeedLimit = math.clamp(State.WalkSpeed, 4, 500) }
+						data.AutoLoad = true
+						local ok = Env.SaveProfileSafe(fs.PlaceFile, game:GetService("HttpService"):JSONEncode(data))
+						if ok then
+							Env.PlaceSettings.SpeedLimit = data.PlaceRules.SpeedLimit
+						end
+						Notify(
+							"Profile",
+							ok and "Ortsprofil gespeichert." or "Speichern fehlgeschlagen.",
+							ok and "Success" or "Warn"
+						)
+					end
+				)
+			end)
 			local status = Instance.new("TextLabel", files.Frame)
 			status.BackgroundTransparency = 1
 			status.TextColor3 = Colors.TextMuted
@@ -22107,7 +22633,7 @@ __BUNDLE_MODULES["config/manager"] = function(GP)
 end
 
 -- GamePro V47 // features/devsuite.lua (V31 DevSuite, Profiler, Unit & Integration Self-Tests T1-T16, V35.8 UX)
-__BUNDLE_MODULES["features/devsuite"] = function(GP)
+__BUNDLE_MODULES["features/devsuite"] = function(GP: GameProContext)
 	local Startup, Svc, player, mouse, Env, Colors, State, UI =
 		GP.Startup, GP.Svc, GP.player, GP.mouse, GP.Env, GP.Colors, GP.State, GP.UI
 	local Runtime, TrackConn, DragController, RegisterConfigWidget, corner, stroke, Icons, GetAllEntities =
@@ -26922,8 +27448,28 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 			selection = 1
 			palList.CanvasPosition = Vector2.zero
 			local q = palInput.Text:lower():match("^%s*(.-)%s*$")
+			local search, number = q:match("^(.-)%s*=%s*([%+%-]?%d+[.,]?%d*)$")
+			local value = number and tonumber((number:gsub(",", ".")))
+			if value and Runtime.Finite(value) then
+				for key, w in pairs(Env.AllSlidersMap) do
+					local label = Env.LocalText(w.Label or key)
+					if w.Set and fuzzyMatch((label .. " " .. key):lower(), search) then
+						local target = math.clamp(value, w.Min or -math.huge, w.Max or math.huge)
+						table.insert(palMatches, {
+							Key = key,
+							Label = label .. " = " .. target,
+							Kind = "=",
+							Scope = w.Scope or "",
+							Score = 0,
+							Run = function()
+								w.Set(target)
+							end,
+						})
+					end
+				end
+			end
 			for key, w in pairs(Env.AllTogglesMap) do
-				local label = tostring(w.Label or key)
+				local label = Env.LocalText(w.Label or key)
 				local low = label:lower()
 				if w.Set and w.Get and fuzzyMatch(low .. " " .. key:lower(), q) then
 					local score = low == q and 0 or low:sub(1, #q) == q and 1 or low:find(q, 1, true) and 2 or 3
@@ -26942,10 +27488,35 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 						{ Key = kind .. scope .. #palMatches, Label = label, Kind = kind, Scope = scope, Run = run, Score = score }
 					)
 				end
+				for _, p in ipairs(GP.Svc.Players:GetPlayers()) do
+					if p ~= GP.player then
+						action("TP", "@" .. p.Name .. " · " .. p.DisplayName, "Online", function()
+							UI.ConfirmDialog("Teleport", "Zu @" .. p.Name .. "?", function()
+								local root = p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+								if State.Running and root and Env.CachedRoot then
+									local dest = root.CFrame * CFrame.new(0, 0, 4)
+									Env.MarkUserTeleport(dest)
+									Env.CachedRoot.CFrame = dest
+								end
+							end)
+						end)
+					end
+				end
+				for _, cfg in ipairs(Env.SavedConfigs or {}) do
+					if cfg.Id and cfg.Name then
+						action(Env.LocalText("Profil"), cfg.Name, "Profile", function()
+							UI.ConfirmDialog(Env.LocalText("Profil laden"), cfg.Name, function()
+								if State.Running and not Env.ProfileManager.Load(cfg.Id) then
+									Notify("Profile", "Laden fehlgeschlagen", "Warn")
+								end
+							end)
+						end)
+					end
+				end
 				for _, entry in ipairs(Env.PaletteButtons or {}) do
 					local btn = entry.Button
 					if btn.Parent and btn.Visible and btn.Active and btn.Interactable then
-						action("Button", entry.Title, entry.Scope, function()
+						action("Button", Env.LocalText(entry.Title), entry.Scope, function()
 							if btn.Parent and btn.Visible and btn.Active and btn.Interactable then
 								entry.Run()
 							end
@@ -27051,10 +27622,11 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 			if State.Streamproof or UI.confirmModal.Visible then
 				return
 			end
-			extended = all == true
+			extended = true
 			Env.EndHolds()
-			palInput.PlaceholderText = extended and "Schalter, Buttons, Tabs, Themes und Layouts suchen"
-				or "Schalter suchen · ↑ ↓ · Enter · Esc"
+			palInput.PlaceholderText = if Env.Lang == "EN"
+				then "Search · Speed = 20 · @player · profiles"
+				else "Suche · Speed = 20 · @Spieler · Profile"
 			palInput.Text = ""
 			pal.Visible = true
 			rebuildPalette()
@@ -27442,7 +28014,17 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 			if instTick >= 10 then
 				instTick = 0
 				if Env.ShowInstanceCount then
-					Env.CachedInstanceCount = #workspace:GetDescendants()
+					if not Env.Counting then
+						Env.Counting = true
+						task.spawn(function()
+							local count = 0
+							for _ in Env.WalkTree(workspace) do
+								count += 1
+							end
+							Env.CachedInstanceCount = count
+							Env.Counting = false
+						end)
+					end
 				end
 			end
 			if statTick >= (Env.LowPower and 1.5 or 0.5) then
@@ -27487,7 +28069,7 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 end
 
 -- GamePro V47 // features/protection.lua (V32 Metatable Guards, Env.RunAntiTrollTick & 0.25s Slow-Loop)
-__BUNDLE_MODULES["features/protection"] = function(GP)
+__BUNDLE_MODULES["features/protection"] = function(GP: GameProContext)
 	local Svc, player, mouse, Env, Colors, State, UI, Runtime =
 		GP.Svc, GP.player, GP.mouse, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime
 	local TrackConn, DragController, corner, stroke, isPartOfMyChar, Notify, NotifyDetection, CreateCategory =
@@ -29801,7 +30383,7 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 end
 
 -- GamePro V47 // features/extras/v37_v38.lua (V37 Kill-Feed/Macro Recorder & V38 Suite)
-__BUNDLE_MODULES["features/extras/v37_v38"] = function(GP)
+__BUNDLE_MODULES["features/extras/v37_v38"] = function(GP: GameProContext)
 	local Svc, player, mouse, Env, Colors, State, UI, TrackConn =
 		GP.Svc, GP.player, GP.mouse, GP.Env, GP.Colors, GP.State, GP.UI, GP.TrackConn
 	local corner, stroke, tween, GetAllEntities, Notify, CreateCategory =
@@ -30772,7 +31354,7 @@ __BUNDLE_MODULES["features/extras/v37_v38"] = function(GP)
 end
 
 -- GamePro V47 // features/extras/v39_v40.lua (V39 Suite & V40 Anti-Troll Config / Detections Browser)
-__BUNDLE_MODULES["features/extras/v39_v40"] = function(GP)
+__BUNDLE_MODULES["features/extras/v39_v40"] = function(GP: GameProContext)
 	local Svc, player, Layout, Env, Colors, State, UI, Runtime =
 		GP.Svc, GP.player, GP.Layout, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime
 	local TrackConn, corner, stroke, refreshCharCache, GetAllEntities, Notify, ApplyAccent, CreateCategory =
@@ -31934,6 +32516,44 @@ __BUNDLE_MODULES["features/extras/v39_v40"] = function(GP)
 		routeBox:Toggle("3D-Routenvorschau", false, function(v)
 			Env.RoutePreview = v
 		end, { Gear = false })
+		local recording = false
+		local spacing = 12
+		local lastPoint = nil
+		local loop = false
+		local speed = 16
+		local drive = false
+		routeBox:Slider("Punktabstand", 4, 100, 12, " studs", function(v)
+			spacing = v
+		end)
+		local recordWidget = routeBox:Toggle("Route aufnehmen", false, function(v)
+			recording = v
+			lastPoint = nil
+			if v then
+				Env.StopRoute()
+			end
+		end, { Gear = false })
+		if recordWidget then
+			recordWidget.SessionAction = true
+		end
+		routeBox:Toggle("Endlosschleife", false, function(v)
+			loop = v
+		end, { Gear = false })
+		routeBox:Toggle("Fahrzeug steuern", false, function(v)
+			drive = v
+		end, { Gear = false })
+		routeBox:Slider("Reisetempo", 4, 80, 16, " studs/s", function(v)
+			speed = v
+		end)
+		TrackConn(Env.OnHeartbeat("RecordPath", function()
+			if not recording or Env.ImportBusy or Env.Route or not Env.CachedRoot or #Env.Waypoints >= 256 then
+				return
+			end
+			local cf = Env.CachedRoot.CFrame
+			if not lastPoint or (lastPoint - cf.Position).Magnitude >= spacing then
+				Env.AddPoint("R" .. (#Env.Waypoints + 1), cf)
+				lastPoint = cf.Position
+			end
+		end, 0.3, 0.15))
 		function Env.RoutePath()
 			local path = {}
 			for _, wp in ipairs(Env.Waypoints) do
@@ -31948,6 +32568,9 @@ __BUNDLE_MODULES["features/extras/v39_v40"] = function(GP)
 				return
 			end
 			local path = Env.RoutePath()
+			if recording then
+				return
+			end
 			if #path == 0 then
 				Notify("Route", "Keine passenden Punkte.", "Warn")
 				return
@@ -31963,11 +32586,44 @@ __BUNDLE_MODULES["features/extras/v39_v40"] = function(GP)
 					if not State.Running or not Env.CachedRoot then
 						return
 					end
+					Env.StopRoute()
 					Env.Route = { path = path, index = 1, remaining = 0, root = Env.CachedRoot, delay = pause }
 					routeStatus()
 				end
 			)
 		end
+		routeBox:FullButton("Route abfahren oder laufen", function()
+			if recording or not Env.CachedRoot or not Env.CachedHum then
+				Notify("Route", "Aufnahme zuerst beenden.", "Warn")
+				return
+			end
+			local path = Env.RoutePath()
+			if #path < 2 then
+				Notify("Route", "Mindestens zwei Punkte erforderlich.", "Warn")
+				return
+			end
+			local hum = Env.CachedHum
+			local seat = hum.SeatPart
+			if drive and (not seat or not seat:IsA("VehicleSeat")) then
+				Notify("Route", "Fahrersitz erforderlich.", "Warn")
+				return
+			end
+			if not drive and seat then
+				return
+			end
+			Env.StopRoute()
+			Env.Route = {
+				path = path,
+				index = 1,
+				remaining = 0,
+				root = Env.CachedRoot,
+				continuous = true,
+				hum = hum,
+				seat = seat,
+				original = hum.WalkSpeed,
+				elapsed = 0,
+			}
+		end)
 		routeBox:ButtonRow({
 			{ Text = "Route starten", OnClick = startRoute },
 			{
@@ -31977,6 +32633,10 @@ __BUNDLE_MODULES["features/extras/v39_v40"] = function(GP)
 				end,
 			},
 		})
+		Env.RegisterCleanup("RouteMotion", function()
+			recording = false
+			Env.StopRoute()
+		end)
 		routeStatus()
 		TrackConn(
 			Env.OnHeartbeat("Route", function(dt)
@@ -31986,6 +32646,7 @@ __BUNDLE_MODULES["features/extras/v39_v40"] = function(GP)
 				end
 				if
 					not State.Running
+					or (r.continuous and r.hum ~= Env.CachedHum)
 					or Env.CachedRoot ~= r.root
 					or not r.root.Parent
 					or not Env.CachedHum
@@ -31996,6 +32657,50 @@ __BUNDLE_MODULES["features/extras/v39_v40"] = function(GP)
 				end
 				r.remaining -= dt
 				if r.remaining > 0 then
+					return
+				end
+				if r.continuous then
+					if r.hum.SeatPart ~= r.seat then
+						Env.StopRoute()
+						return
+					end
+					local pos = r.path[r.index].Position
+					local delta = pos - r.root.Position
+					local flat = Vector3.new(delta.X, 0, delta.Z)
+					r.elapsed += dt
+					if flat.Magnitude < (r.seat and 7 or 3) and math.abs(delta.Y) < 10 then
+						r.index += 1
+						r.elapsed = 0
+						if r.index > #r.path then
+							if loop then
+								r.index = 1
+							else
+								Env.StopRoute()
+								return
+							end
+						end
+						routeStatus()
+						return
+					end
+					if r.elapsed > 35 then
+						Env.StopRoute()
+						Notify("Route", "Zeitlimit erreicht.", "Warn")
+						return
+					end
+					local pace = math.min(
+						speed,
+						State.SafeMode and 32 or 80,
+						Env.PlaceSettings.SpeedLimit,
+						math.max(6, flat.Magnitude * 1.6)
+					)
+					if r.seat then
+						local dir = r.seat.CFrame:VectorToObjectSpace(flat)
+						r.seat.SteerFloat = math.clamp(math.atan2(dir.X, -dir.Z) * 1.5, -1, 1)
+						r.seat.ThrottleFloat = math.clamp((pace - r.seat.AssemblyLinearVelocity.Magnitude) / 8, -1, 1)
+					else
+						r.hum.WalkSpeed = pace
+						r.hum:MoveTo(pos)
+					end
 					return
 				end
 				local cf = r.path[r.index]
@@ -32476,7 +33181,7 @@ __BUNDLE_MODULES["features/extras/v39_v40"] = function(GP)
 end
 
 -- GamePro V47 // features/extras/v41_v42.lua (V41 Backtrack/SilentAim/Bezier/EnemyCone & V42 Combat/ESP/Safety Wave)
-__BUNDLE_MODULES["features/extras/v41_v42"] = function(GP)
+__BUNDLE_MODULES["features/extras/v41_v42"] = function(GP: GameProContext)
 	local Svc, player, mouse, Env, Colors, State, UI, Runtime =
 		GP.Svc, GP.player, GP.mouse, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime
 	local TrackConn, corner, stroke, Notify, CreateCategory =
@@ -33185,7 +33890,7 @@ __BUNDLE_MODULES["features/extras/v41_v42"] = function(GP)
 			-- Vehicle ESP + Occupant Visualization
 			local vIdx = 0
 			if State.VehicleESPEnabled then
-				for obj in pairs(Env.VehicleSeats()) do
+				for obj in pairs(Env.VehicleSeats(true)) do
 					if obj:IsA("VehicleSeat") then
 						local d = (obj.Position - camPos).Magnitude
 						if d <= (State.VehicleESPMaxDist or 600) then
@@ -33295,7 +34000,7 @@ __BUNDLE_MODULES["features/extras/v41_v42"] = function(GP)
 end
 
 -- GamePro V47 // features/runtime_loop.lua (Category Filter, Bullet Tracers, State.Set, RenderStepped, Input, Drag & Autoload)
-__BUNDLE_MODULES["features/runtime_loop"] = function(GP)
+__BUNDLE_MODULES["features/runtime_loop"] = function(GP: GameProContext)
 	local Svc, player, mouse, Env, Brand, Colors, State, UI =
 		GP.Svc, GP.player, GP.mouse, GP.Env, GP.Brand, GP.Colors, GP.State, GP.UI
 	local Runtime, TrackConn, DragController, tween, isPartOfMyChar, cleanupFlyConstraints, SetFakeLag, GetAllEntities =
@@ -33436,7 +34141,12 @@ __BUNDLE_MODULES["features/runtime_loop"] = function(GP)
 			return
 		end
 		local target = mouse.Target
-		if State.BulletTracers and mouse.Hit and not UI.mainContainer.Visible then
+		if
+			State.BulletTracers
+			and mouse.Hit
+			and not UI.mainContainer.Visible
+			and not (Env.V52 and Env.V52.AutoPotatoActive)
+		then
 			SpawnBulletBeam(mouse.Hit.Position)
 		end
 		if State.HitmarkerSound and target and not UI.mainContainer.Visible then
@@ -33794,7 +34504,11 @@ __BUNDLE_MODULES["features/runtime_loop"] = function(GP)
 			UpdateWeaponScale()
 		end
 
-		local espTargetSec = math.clamp((State.ESPIntervalMs or 1) / 1000, 0.001, 1)
+		local espTargetSec = math.clamp(
+			math.max(State.ESPIntervalMs or 1, if Env.V52 and Env.V52.AutoPotatoActive then 65 else 1) / 1000,
+			0.001,
+			1
+		)
 		if Env.LowPower then
 			espTargetSec = math.max(espTargetSec, 1 / 24)
 		end
@@ -33870,6 +34584,7 @@ __BUNDLE_MODULES["features/runtime_loop"] = function(GP)
 				1.5
 			)
 		else
+			Env.HideNative(UI.silentTargetLine)
 			UI.silentTargetLine.Visible = false
 		end
 
@@ -34911,9 +35626,15 @@ __BUNDLE_MODULES["features/runtime_loop"] = function(GP)
 			table.clear(recent)
 			audio.Text = ""
 			if v then
-				for _, obj in ipairs(workspace:GetDescendants()) do
-					addSound(obj)
-				end
+				task.spawn(function()
+					for _, obj in
+						Env.WalkTree(workspace, function()
+							return listening
+						end)
+					do
+						addSound(obj)
+					end
+				end)
 			end
 		end
 		TrackConn(workspace.DescendantAdded:Connect(addSound))
@@ -35159,7 +35880,7 @@ __BUNDLE_MODULES["features/runtime_loop"] = function(GP)
 end
 
 -- Compact keyboard view. It operates on the same widgets as the full menu.
-__BUNDLE_MODULES["ui/keyboard_list"] = function(GP)
+__BUNDLE_MODULES["ui/keyboard_list"] = function(GP: GameProContext)
 	local Env, State, UI, Colors, Svc = GP.Env, GP.State, GP.UI, GP.Colors, GP.Svc
 	local panel = Instance.new("Frame", UI.masterRoot)
 	panel.Name = "KeyboardList"
@@ -35417,7 +36138,7 @@ __BUNDLE_MODULES["ui/keyboard_list"] = function(GP)
 end
 
 -- GamePro V53 // features/v52_suite.lua (V53 PC-Only: Home Dashboard, 12 Themes + Throttled RGB, Performance Profiles w/ Blur Restore & Auto-Potato Hysteresis, Notification Center 2.0, Profile Manager 3.0 w/ Full Diff & Targeted Auto-Save, Full Virtual PC Keyboard, HUD Editor, Camera/Photo Mode w/ Full Hide & Dynamic Aspect Ratios, Environment Editor)
-__BUNDLE_MODULES["features/v52_suite"] = function(GP)
+__BUNDLE_MODULES["features/v52_suite"] = function(GP: GameProContext)
 	local Svc, player, Env, Colors, State, UI, Runtime, TrackConn =
 		GP.Svc, GP.player, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime, GP.TrackConn
 	local DragController, corner, stroke, Notify, ApplyAccent, CreateCategory =
@@ -36860,7 +37581,7 @@ __BUNDLE_MODULES["features/v52_suite"] = function(GP)
 				-- Phase 1: Migration (inkl. Fehlerbericht-Auswertung)
 				Env.Migrating = true
 				Env.ProfileSaveState = "migrating"
-				if Env.MigrateLegacyProfiles then
+				if Env.LegacyMigration and Env.MigrateLegacyProfiles then
 					local okM, migCount, migReport = pcall(Env.MigrateLegacyProfiles, fs)
 					if not okM then
 						table.insert(summary.errors, "migration_crash: " .. tostring(migCount))
@@ -37779,7 +38500,7 @@ __BUNDLE_MODULES["features/v52_suite"] = function(GP)
 end
 
 -- GamePro V57.2 // features/v57_2_expansion.lua (World Presets, Trails, Prompt ESP, Orbit Cam, Safe-Fall, Map Finder, Favorites Quickbar & Command Bar)
-__BUNDLE_MODULES["features/v57_2_expansion"] = function(GP)
+__BUNDLE_MODULES["features/v57_2_expansion"] = function(GP: GameProContext)
 	local Svc, player, Env, Colors, State, UI, Runtime, TrackConn =
 		GP.Svc, GP.player, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime, GP.TrackConn
 	local DragController, corner, stroke, Notify, CreateCategory, getTargetRoot =
@@ -38022,6 +38743,28 @@ __BUNDLE_MODULES["features/v57_2_expansion"] = function(GP)
 		end
 	end
 
+	local promptIndex = nil
+	local function prompts()
+		if not promptIndex then
+			local index = {}
+			promptIndex = index
+			local function add(o)
+				if o:IsA("ProximityPrompt") or o:IsA("ClickDetector") then
+					index[o] = true
+				end
+			end
+			GP.TrackConn(workspace.DescendantAdded:Connect(add))
+			GP.TrackConn(workspace.DescendantRemoving:Connect(function(o)
+				index[o] = nil
+			end))
+			task.spawn(function()
+				for _, o in Env.WalkTree(workspace) do
+					add(o)
+				end
+			end)
+		end
+		return promptIndex
+	end
 	local function updatePromptESP()
 		if not X.PromptESP or Env.IsHUDHidden() or not Env.CachedRoot then
 			clearPromptESP()
@@ -38029,7 +38772,7 @@ __BUNDLE_MODULES["features/v57_2_expansion"] = function(GP)
 		end
 		local myPos = Env.CachedRoot.Position
 		local seen = {}
-		for _, obj in ipairs(workspace:GetDescendants()) do
+		for obj in pairs(prompts()) do
 			if obj:IsA("ProximityPrompt") or obj:IsA("ClickDetector") then
 				local parentPart = obj.Parent
 				if parentPart and parentPart:IsA("Attachment") then
@@ -38097,7 +38840,7 @@ __BUNDLE_MODULES["features/v57_2_expansion"] = function(GP)
 		end
 		local best, bestDist = nil, math.huge
 		local myPos = Env.CachedRoot.Position
-		for _, obj in ipairs(workspace:GetDescendants()) do
+		for _, obj in Env.WalkTree(workspace) do
 			if obj:IsA("ProximityPrompt") and obj.Enabled then
 				local p = obj.Parent
 				if p and p:IsA("Attachment") then
@@ -38353,7 +39096,7 @@ __BUNDLE_MODULES["features/v57_2_expansion"] = function(GP)
 		task.spawn(function()
 			local matches = {}
 			local myPos = Env.CachedRoot and Env.CachedRoot.Position or Vector3.zero
-			for i, obj in ipairs(workspace:GetDescendants()) do
+			for i, obj in Env.WalkTree(workspace) do
 				if not State.Running or myRev ~= finderRev then
 					return
 				end
@@ -38902,7 +39645,7 @@ __BUNDLE_MODULES["features/v57_2_expansion"] = function(GP)
 end
 
 -- GamePro V57.7 // features/v57_7_suite.lua (i18n DE/EN, Theme Manager, Category Share-Codes, Waypoint Persistence & 1-Click Context Presets)
-__BUNDLE_MODULES["features/v57_7_suite"] = function(GP)
+__BUNDLE_MODULES["features/v57_7_suite"] = function(GP: GameProContext)
 	local Svc, Env, Colors, State, UI, Runtime, Exec, Notify, CreateCategory, ApplyAccent =
 		GP.Svc, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime, GP.Exec, GP.Notify, GP.CreateCategory, GP.ApplyAccent
 
@@ -44853,7 +45596,7 @@ do
 				btn("Pathfinding", pathTest)
 				btn("Spawn check", function()
 					local a = {}
-					for _, p in ipairs(workspace:GetDescendants()) do
+					for _, p in E.WalkTree(workspace) do
 						if p:IsA("SpawnLocation") then
 							table.insert(
 								a,
