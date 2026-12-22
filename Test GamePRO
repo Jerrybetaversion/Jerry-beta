@@ -1,11 +1,11 @@
--- GamePro V55 | PC-Only All-in-One Executor Edition (Einzelne Lua-Datei)
+-- GamePro V56.1 | PC-Only All-in-One Executor Edition (Einzelne Lua-Datei)
 -- Alle 20 Module + lokale Server-Fallbacks + Executor-Dateispeicherung (writefile/readfile).
 -- Die Studio-Modellversion ist eine Alternative zu dieser Datei.
 -- Serverprofile und Testaktionen sind optional (Server-Datei bleibt aus Kompatibilitaetsgruenden bei GamePro_v45.server.lua).
 -- F2: Listen-Menue (GamePro List UI). Strg+L: Tastaturliste. Strg+K: Suche. M2/M3: rechte und mittlere Maustaste.
 -- Rechte Strg-Taste oder rechte Umschalt-Taste: Menue. Ende: Zuruecksetzen. Entf: Beenden.
 -- Optionale Dateifunktionen und Auto-Rejoin werden nur bei verfügbarer Schnittstelle angeboten.
--- Ausgabe: GamePro V55. Profilversion 7 liest auch die Versionen 2 bis 6 (automatische Migration aus GamePro_v45 nach GamePro/profiles).
+-- Ausgabe: GamePro V56.1. Profilversion 7 liest auch die Versionen 2 bis 6 (automatische Migration aus GamePro_v45 nach GamePro/profiles).
 -- Hinweis: Dieses Dev-Tool nutzt bewusst sichtbare GamePro*-Instanznamen in workspace, Lighting und PlayerGui.
 --      Anti-Cheat-Evasion durch Verschleierung/Randomisierung wird bewusst nicht eingebaut.
 -- Animationen benoetigen passende Rig-Typen und Asset-Berechtigungen.
@@ -25,20 +25,20 @@ type DevLogEntry = {Time: string, Severity: string, Message: string}
 -- Run as a LocalScript in an experience you own or are authorized to test.
 
 -- ============================================================================
--- GamePro V55 | Zentrale Versionsverwaltung, Start und Laufzeit
+-- GamePro V56.1 | Zentrale Versionsverwaltung, Start und Laufzeit
 -- ============================================================================
 
 local Version = {
-	Major = 55,
-	Minor = 0,
+	Major = 56,
+	Minor = 1,
 	Patch = 0,
 	Name = "GamePro",
 	Platform = "PC",
 	ProfileSchema = 7,
-	LegacyFolder = "GamePro_v55",
+	LegacyFolder = "GamePro_v45",
 	RootFolder = "GamePro",
 }
-Version.Tag = string.format("V%d", Version.Major)
+Version.Tag = string.format("V%d.%d", Version.Major, Version.Minor)
 Version.SemVer = string.format("%d.%d.%d", Version.Major, Version.Minor, Version.Patch)
 Version.Full = string.format("v%d.%d.%d-%s", Version.Major, Version.Minor, Version.Patch, Version.Platform)
 Version.Title = string.format("%s %s", Version.Name, Version.Tag)
@@ -1703,24 +1703,66 @@ function Exec.FlushDiagnostics(fsOverride)
 	end
 	return false
 end
+Runtime.ProfileWindows = {{"1s",1},{"5s",5},{"30s",30}}
 function Runtime.Safe(label,fn,...)
 	if type(fn)~="function" then return false,"Missing callback: "..tostring(label) end
 	local key = tostring(label)
 	local useProfile = (key:sub(1, 7) ~= "Cleanup" and key ~= "UI synchronization")
 	if useProfile then pcall(debug.profilebegin, "GamePro:" .. key) end
-	local t0 = os.clock()
+	local profOn = (Env.ProfilerEnabled ~= false)
+	local t0 = profOn and os.clock() or 0
 	local ok,result=xpcall(fn,Runtime.Traceback,...)
 	if useProfile then pcall(debug.profileend) end
-	local dtMs = (os.clock() - t0) * 1000
-	local prof = Env.ProfilerStats[key]
-	if not prof then
-		Env.ProfilerStats[key] = {Count = 1, AvgMs = dtMs, MaxMs = dtMs, LastMs = dtMs}
-	else
-		prof.Count += 1
-		prof.LastMs = dtMs
-		prof.AvgMs = prof.AvgMs * 0.85 + dtMs * 0.15
-		if dtMs > prof.MaxMs then prof.MaxMs = dtMs end
+	if profOn then
+		local nowC = os.clock()
+		local dtMs = (nowC - t0) * 1000
+		local prof = Env.ProfilerStats[key]
+		if not prof then
+			prof = {
+				Count = 1, TotalMs = dtMs, TrueAvgMs = dtMs, AvgMs = dtMs,
+				MaxMs = dtMs, LastMs = dtMs, FirstAt = nowC, LastAt = nowC,
+				Win = {
+					["1s"]  = { Start = nowC, Ms = dtMs, Calls = 1, PrevMs = dtMs, PrevCalls = 1, PrevSpan = 1 },
+					["5s"]  = { Start = nowC, Ms = dtMs, Calls = 1, PrevMs = dtMs, PrevCalls = 1, PrevSpan = 5 },
+					["30s"] = { Start = nowC, Ms = dtMs, Calls = 1, PrevMs = dtMs, PrevCalls = 1, PrevSpan = 30 },
+				},
+			}
+			Env.ProfilerStats[key] = prof
+		else
+			prof.Count += 1
+			prof.TotalMs = (prof.TotalMs or 0) + dtMs
+			prof.TrueAvgMs = prof.TotalMs / prof.Count
+			prof.LastMs = dtMs
+			prof.AvgMs = prof.AvgMs * 0.85 + dtMs * 0.15
+			prof.LastAt = nowC
+			if dtMs > prof.MaxMs then prof.MaxMs = dtMs end
+			for _, spec in ipairs(Runtime.ProfileWindows) do
+				local b = prof.Win[spec[1]]
+				if (nowC - b.Start) >= spec[2] then
+					b.PrevMs, b.PrevCalls, b.PrevSpan = b.Ms, b.Calls, math.max(nowC - b.Start, spec[2])
+					b.Start, b.Ms, b.Calls = nowC, dtMs, 1
+				else
+					b.Ms += dtMs
+					b.Calls += 1
+				end
+			end
+		end
 	end
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 	if not ok then
 		local errStr = tostring(result)
 		Env.PushDiagnostic(key, errStr)
@@ -1831,6 +1873,7 @@ end
 -- One connection, ordered jobs and per-job isolation, including yielding callbacks.
 do
 	local jobs = {}
+	local dispatching, jobsDirty = false, false
 	function Env.HeartbeatReport()
 		local total,busy,limited=0,0,0
 		local lines={}
@@ -1838,60 +1881,177 @@ do
 			if job.callback then
 				total+=1
 				if job.busy then busy+=1 end
-				local mode="frame"
-				if job.period>0 then
-					if Env.LowPower then limited+=1 end
-					mode=string.format("%s %d ms",Env.LowPower and "LP" or "LP off",job.period*1000)
-				end
+				local interval=Env.LowPower and math.max(job.period,job.minPeriod) or job.minPeriod
+				if interval>0 then limited+=1 end
+				local mode=job.paused and "Pause" or string.format("%.0f ms",interval*1000)
+
+
+
+
 				table.insert(lines,string.format("%-14s %-13s %s",job.name:sub(11),mode,job.busy and "*" or ""))
 			end
 		end
 		table.insert(lines,1,string.format("%d aktiv | %d belegt (*) | %d gedrosselt",total,busy,limited))
 		return table.concat(lines,"\n")
 	end
-	function Env.TopJobs()
-		local rows={}
-		for _,job in ipairs(jobs) do
-			local stats=Env.ProfilerStats[job.name]
+	-- Bug 7 Fix: TopJobs sortiert nach Gesamtlaufzeit/s (ms/s), zeigt echten Durchschnitt, Max & Aufrufe/s
+	function Env.TopJobs(windowKey)
+		local winKey = windowKey or Env.TaskManagerWindow or "5s"
+		local rows, nowC = {}, os.clock()
+		for _, job in ipairs(jobs) do
+			local stats = Env.ProfilerStats[job.name]
 			if job.callback and stats then
-				table.insert(rows,{name=job.name:sub(11),stats=stats})
+				local msPerSec, callsPerSec
+				if winKey ~= "session" and stats.Win and stats.Win[winKey] then
+					local b = stats.Win[winKey]
+					local age = nowC - b.Start
+					if age >= 0.5 then
+						msPerSec = b.Ms / age
+						callsPerSec = b.Calls / age
+					else
+						msPerSec = b.PrevMs / math.max(b.PrevSpan, 1)
+						callsPerSec = b.PrevCalls / math.max(b.PrevSpan, 1)
+					end
+				else
+					local span = math.max(nowC - (stats.FirstAt or nowC), 1)
+					msPerSec = (stats.TotalMs or (stats.AvgMs * stats.Count)) / span
+					callsPerSec = stats.Count / span
+				end
+				table.insert(rows, {
+					name = job.name:sub(11), stats = stats,
+					msPerSec = msPerSec, callsPerSec = callsPerSec, paused = job.paused == true
+				})
 			end
 		end
-		table.sort(rows,function(x,y)
-			if x.stats.AvgMs==y.stats.AvgMs then return x.name<y.name end
-			return x.stats.AvgMs>y.stats.AvgMs
+		table.sort(rows, function(x, y)
+			if x.msPerSec == y.msPerSec then return x.name < y.name end
+			return x.msPerSec > y.msPerSec
 		end)
-		local lines={"Job           Ø ms   Max ms  Aufrufe"}
-		for i=1,math.min(5,#rows) do
-			local row=rows[i]
-			table.insert(lines,string.format("%-12s %6.3f %7.3f %7d",row.name,row.stats.AvgMs,row.stats.MaxMs,row.stats.Count))
+		local lines = { string.format("Job [%s]   ms/s    Ø ms   Max ms  Calls/s", winKey) }
+		for i = 1, math.min(6, #rows) do
+			local r = rows[i]
+			table.insert(lines, string.format("%-11s %6.2f %6.3f %7.2f %6.1f%s",
+				r.name:sub(1, 11), r.msPerSec, r.stats.TrueAvgMs or r.stats.AvgMs,
+				r.stats.MaxMs, r.callsPerSec, r.paused and " [P]" or ""))
 		end
-		if #rows==0 then table.insert(lines,"Warte auf Messwerte …") end
-		return table.concat(lines,"\n")
+		if #rows == 0 then table.insert(lines, "Warte auf Messwerte …") end
+		return table.concat(lines, "\n")
+	end
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+	function Env.PauseHeartbeatJob(name, paused)
+		local target = "Heartbeat/" .. tostring(name)
+		for _, job in ipairs(jobs) do
+			if job.name == target or job.name == name then
+				job.paused = (paused == true)
+				return true
+			end
+		end
+		return false
+	end
+	function Env.GetHeartbeatJobs()
+		return jobs
 	end
 	local function run(job, elapsed)
 		Runtime.Safe(job.name, job.callback, elapsed)
 		job.busy = false
 	end
-	function Env.OnHeartbeat(name, callback, lowPeriod)
-		local job = {name="Heartbeat/"..name,callback=callback,elapsed=0,period=lowPeriod or 0}
+	function Env.OnHeartbeat(name, callback, lowPeriod, minPeriod)
+		local job = {
+			name = "Heartbeat/" .. name, callback = callback,
+			schedElapsed = 0, sinceLastRun = 0,
+			period = lowPeriod or 0, minPeriod = minPeriod or 0, paused = false,
+		}
 		table.insert(jobs, job)
-		function job:Disconnect() self.callback=nil end
-		return job
-	end
-	TrackConn(Svc.Run.Heartbeat:Connect(function(dt)
-		if Env.GraphOn then Env.BeatPeak=math.max(Env.BeatPeak or 0,dt) end
-		for _,job in ipairs(jobs) do
-			if not State.Running then break end
-			job.elapsed += dt
-			if job.callback and not job.busy and (not Env.LowPower or job.elapsed >= job.period) then
-				local elapsed=job.elapsed
-				job.elapsed=0
-				job.busy=true
-				task.spawn(run,job,elapsed)
+		function job:Disconnect()
+			self.callback = nil
+			self.paused = true
+			if dispatching then
+				jobsDirty = true
+			else
+				local idx = table.find(jobs, self)
+				if idx then table.remove(jobs, idx) end
 			end
 		end
+		return job
+	end
+	
+	TrackConn(Svc.Run.Heartbeat:Connect(function(dt)
+		if Env.GraphOn then Env.BeatPeak = math.max(Env.BeatPeak or 0, dt) end
+		dispatching = true
+		for i = 1, #jobs do
+			local job = jobs[i]
+			if not State.Running then break end
+			if job and job.callback and not job.paused then
+				job.schedElapsed += dt
+				job.sinceLastRun += dt
+				local reqPeriod = Env.LowPower and math.max(job.period, job.minPeriod) or job.minPeriod
+				if not job.busy and (reqPeriod <= 0 or job.schedElapsed >= reqPeriod) then
+					local callDt = job.sinceLastRun
+					job.sinceLastRun = 0
+					job.schedElapsed = (reqPeriod > 0) and math.min(job.schedElapsed - reqPeriod, reqPeriod) or 0
+					job.busy = true
+					task.spawn(run, job, callDt)
+				end
+			end
+		end
+		dispatching = false
+		if jobsDirty then
+			for i = #jobs, 1, -1 do
+				if not jobs[i].callback then table.remove(jobs, i) end
+			end
+			jobsDirty = false
+		end
 	end))
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 end
 function Env.TryShowText(...)
 	if type(Env.ShowText)=="function" then return Env.ShowText(...) end
@@ -2893,7 +3053,7 @@ __BUNDLE_MODULES["ui/setup"] = function(GP)
 		local guiParent = (GP.Exec and GP.Exec.GetGuiParent(playerGui)) or playerGui
 		local cleanContainers = (guiParent ~= playerGui) and {guiParent, playerGui} or {guiParent}
 		for _, container in ipairs(cleanContainers) do
-			for _, oldName in ipairs({"TestGameProV14", "GameProSuiteV16", "GameProSuiteV17", "GameProSuiteV17_1", "GameProSuiteV18", "GameProSuiteV19", "GameProSuiteV20", "GameProSuiteV37_1", "GameProSuiteV37_2", "GameProSuiteV38_0", "GameProSuiteV38_1", "GameProSuiteV38_2", "GameProSuiteV38_3", "GameProSuiteV38_4", "GameProSuiteV38_5", "GameProSuiteV38_6", "GameProSuiteV39_0", "GameProSuiteV39_1", "GameProSuiteV39_2", "GameProSuiteV40_0", "GameProSuiteV40_1", "GameProSuiteV41_0", "GameProSuiteV42_0", "GameProSuiteV42_1", "GameProSuiteV42_2", "GameProSuiteV42_3", "GameProSuiteV42_4", "GameProSuiteV42_5", "GameProSuiteV42_6", "GameProSuiteV42_7", "GameProSuiteV43_0", "GameProSuiteV43_1", "GameProSuiteV43_2", "GameProSuiteV43_3", "GameProSuiteV43_4", "GameProSuiteV43_5", "GameProSuiteV44_0", "GameProSuiteV45_0", "GameProSuiteV46_0", "GameProSuiteV46_8", "GameProSuiteV47_0", "GameProSuiteV53_0", "GameProSuiteV54_0", "GameProSuiteV54_1", "GameProSuiteV54_2", "GameProSuiteV54_3", "GameProSuiteV54_4", "GameProSuiteV54_5", "GameProSuiteV54_6", Version.GuiName}) do
+			for _, oldName in ipairs({"TestGameProV14", "GameProSuiteV16", "GameProSuiteV17", "GameProSuiteV17_1", "GameProSuiteV18", "GameProSuiteV19", "GameProSuiteV20", "GameProSuiteV37_1", "GameProSuiteV37_2", "GameProSuiteV38_0", "GameProSuiteV38_1", "GameProSuiteV38_2", "GameProSuiteV38_3", "GameProSuiteV38_4", "GameProSuiteV38_5", "GameProSuiteV38_6", "GameProSuiteV39_0", "GameProSuiteV39_1", "GameProSuiteV39_2", "GameProSuiteV40_0", "GameProSuiteV40_1", "GameProSuiteV41_0", "GameProSuiteV42_0", "GameProSuiteV42_1", "GameProSuiteV42_2", "GameProSuiteV42_3", "GameProSuiteV42_4", "GameProSuiteV42_5", "GameProSuiteV42_6", "GameProSuiteV42_7", "GameProSuiteV43_0", "GameProSuiteV43_1", "GameProSuiteV43_2", "GameProSuiteV43_3", "GameProSuiteV43_4", "GameProSuiteV43_5", "GameProSuiteV44_0", "GameProSuiteV45_0", "GameProSuiteV46_0", "GameProSuiteV46_8", "GameProSuiteV47_0", "GameProSuiteV53_0", "GameProSuiteV54_0", "GameProSuiteV54_1", "GameProSuiteV54_2", "GameProSuiteV54_3", "GameProSuiteV54_4", "GameProSuiteV54_5", "GameProSuiteV54_6", "GameProSuiteV55_0", "GameProSuiteV56_0", Version.GuiName}) do
 				local oldGui = container:FindFirstChild(oldName)
 				if oldGui then
 					local shutdown = oldGui:FindFirstChild("GameProShutdown")
@@ -6635,7 +6795,7 @@ __BUNDLE_MODULES["features/player"] = function(GP)
 				local percent=h.Health/math.max(h.MaxHealth,1)*100 if h~=lastHum then lastHP=100 lastHum=h end
 				if hpAlert and percent<threshold and lastHP>=threshold then Notify("Self",string.format("Low health: %.0f%%",percent),"Warn") end lastHP=percent
 			else label.Text="Character is respawning or not ready." end
-		end))
+		end, 0.70, 0.35))
 		Env.PlayerToolsCleanup=function() restoreOffset() restoreAccessories() for h,original in pairs(rotations) do if h.Parent then h.AutoRotate=original end end end
 		tools()
 	end
@@ -6734,7 +6894,7 @@ __BUNDLE_MODULES["features/vehicle"] = function(GP)
 			else
 				Env.UpsideDownSince = nil
 			end
-		end))
+		end, 0.25, 0.10))
 		gFunc:FullButton("Flip Vehicle Upright", function()
 			if Env.CachedHum and Env.CachedHum.SeatPart then
 				local model = Env.CachedHum.SeatPart:FindFirstAncestorOfClass("Model") or Env.CachedHum.SeatPart
@@ -6921,7 +7081,7 @@ __BUNDLE_MODULES["features/online"] = function(GP)
 			if not State.Running then return end infoClock+=dt listClock+=dt
 			if infoClock>=infoInterval then infoClock=0 updateInfo() end
 			if listClock>=2 then listClock=0 if sortMode=="Distance" or sortMode=="Health" then Env.rebuildOnlinePlayers() end end
-		end, 0.25))
+		end, 0.25, 0.10))
 		local server=CreateCategory("S","Tools"):AddSubTab("I","Diagnostics")
 		local serverBox=server:AddGroupbox("Left","S","Server information and reconnect")
 		local sInfo=Instance.new("TextLabel",serverBox.Frame) sInfo.Size=UDim2.new(1,-24,0,110) sInfo.BackgroundTransparency=1 sInfo.TextWrapped=true sInfo.TextColor3=Colors.TextMuted sInfo.Font=Enum.Font.Code sInfo.TextSize=11
@@ -7084,7 +7244,7 @@ __BUNDLE_MODULES["features/tools"] = function(GP)
 				if not panel.Visible or State.Streamproof then return end
 				elapsed+=dt
 				if elapsed>=0.2 then elapsed=0 refresh() end
-			end,0.5),panel)
+			end, 0.50, 0.20),panel)
 		end
 		local status = Instance.new("TextLabel", report.Frame)
 		status.Size=UDim2.new(1,-24,0,124)
@@ -7119,12 +7279,27 @@ __BUNDLE_MODULES["features/tools"] = function(GP)
 			elapsed=0
 			update()
 			timing.Text=Env.TopJobs()
-		end),status)
+		end, 1.50, 1.00),status)
 		report:FullButton("Aktive Schalter anzeigen",function()
 			local list=active()
 			Env.TryShowText("Zusätzliche Schalter", #list>0 and table.concat(list,"\n") or "Keine")
 		end)
-		report:Toggle("Leistungsmodus", false, function(v) Env.ManualPower=v Env.LowPower=v or Env.FpsPower==true end,{KeepOnDisarm=true,Info="Seltener aktualisierte Overlays und Messwerte."})
+		-- Bug 1 Fix: Zentrale Berechnung von Env.LowPower aus allen Leistungsquellen
+		function Env.RecomputePerformanceState()
+			local pm = Env.V52 and Env.V52.PerfMode
+			local profLow = (pm == "Potato" or pm == "Performance")
+				or (pm == "Custom" and Env.V52.CustomPerf and Env.V52.CustomPerf.LowPower == true)
+			Env.LowPower = (Env.ManualPower == true) or (Env.FpsPower == true) or profLow
+			return Env.LowPower
+		end
+
+
+
+
+		report:Toggle("Leistungsmodus", false, function(v)
+			Env.ManualPower = v
+			Env.RecomputePerformanceState()
+		end,{KeepOnDisarm=true,Info="Seltener aktualisierte Overlays und Messwerte."})
 		do
 			local tab=CatEx:AddSubTab("I","Orientierung")
 			local nav=tab:AddGroupbox("Left","T","Kompass & Messung")
@@ -7238,7 +7413,8 @@ __BUNDLE_MODULES["features/tools"] = function(GP)
 			local palette={Color3.fromRGB(100,225,182),Color3.fromRGB(255,154,184),Color3.fromRGB(255,202,94)}
 			local function graphStep(dt)
 				elapsed=elapsed+dt peak=math.max(peak,dt) count=count+1
-				if elapsed<.15 then return end
+				local interval = Env.LowPower and 0.35 or 0.15
+				if elapsed < interval then return end
 				local fps,ms,hb=count/elapsed,peak*1000,(Env.BeatPeak or 0)*1000
 				elapsed,peak,count,Env.BeatPeak=0,0,0,0
 				header.Text=string.format("%.0f FPS · %.1f ms · HB %.1f ms",fps,ms,hb)
@@ -7254,9 +7430,13 @@ __BUNDLE_MODULES["features/tools"] = function(GP)
 						end
 						local y1=88-62*math.clamp(samples[i-1][j],0,1)
 						local y2=88-62*math.clamp(samples[i][j],0,1)
-						line.Size=UDim2.fromOffset(math.sqrt(36+(y2-y1)^2)+1,1.6)
-						line.Rotation=math.deg(math.atan2(y2-y1,6))
-						line.Position=UDim2.fromOffset(11+(i-2)*6,(y1+y2)/2)
+						local newPos = UDim2.fromOffset(11+(i-2)*6,(y1+y2)/2)
+						local newRot = math.deg(math.atan2(y2-y1,6))
+						if line.Position ~= newPos then line.Position = newPos end
+						if math.abs(line.Rotation - newRot) > 0.25 then
+							line.Rotation = newRot
+							line.Size = UDim2.fromOffset(math.sqrt(36+(y2-y1)^2)+1,1.6)
+						end
 					end
 				end
 			end
@@ -7265,17 +7445,14 @@ __BUNDLE_MODULES["features/tools"] = function(GP)
 				table.clear(samples) for _,l in ipairs(lines) do l:Destroy() end table.clear(lines)
 			end,{Gear=false})
 			perf:Toggle("Im Fahrzeug · Radar min. 300 m",false,function(v) Env.AutoRadar=v end,{Gear=false})
-			local threshold,slow,fast,auto=30,0,0,false
-			local function power(v) Env.FpsPower=v Env.LowPower=Env.ManualPower==true or v end
-			perf:Slider("FPS-Grenze",15,90,30," FPS",function(v) threshold=v end)
-			perf:Toggle("Leistungsmodus bei FPS-Abfall",false,function(v)
-				auto=v slow=0 fast=0 power(false)
+			-- Bug 2 Fix: Einheitliche FPS-Automatik (delegiert an zentrale Adaptive Performance Engine)
+			Env.AutoPerfTargetFPS = 35
+			perf:Slider("Ziel-FPS Grenze (Adaptive)",15,120,35," FPS",function(v) Env.AutoPerfTargetFPS = v end)
+			perf:Toggle("Adaptive Performance Automatik",false,function(v)
+				if Env.V52SetAutoPerfFPS then Env.V52SetAutoPerfFPS(v) end
 			end,{Gear=false})
 			function Env.AutoFPS(fps)
-				if not auto then return end
-				slow=fps<threshold and slow+1 or 0
-				fast=fps>=threshold+5 and fast+1 or 0
-				if slow>=4 then power(true) elseif fast>=6 then power(false) end
+				-- Zentral gesteuert ueber V52/V56 Adaptive Performance Engine (kein konkurrierendes System)
 			end
 			local timer=0
 			function Env.GuidesActive() return graph.Visible or strip.Visible or Env.RoutePreview or #routeParts>0 or #measureParts>0 end
@@ -7692,7 +7869,7 @@ __BUNDLE_MODULES["features/extras/v24_v26"] = function(GP)
 					X.Highlight.FillTransparency = math.clamp(X.HighlightFill + math.sin(os.clock() * X.HighlightPulseSpeed) * X.HighlightPulseAmount, 0, 1)
 				end
 			end
-		end, 0.3))
+		end, 0.30, 0.20))
 		Env.ExtraCleanup = function()
 			if X.Highlight then X.Highlight:Destroy() X.Highlight = nil end
 			if X.Effect then X.Effect:Destroy() X.Effect = nil end
@@ -8370,8 +8547,8 @@ __BUNDLE_MODULES["features/extras/v24_v26"] = function(GP)
 		end))
 		TrackConn(Env.OnHeartbeat("Session",function(dt)
 			if not State.Running then return end
-			P.Frames += 1 P.FrameTime += dt P.Clock += dt
-			if P.FrameTime >= 0.5 then P.FPS = math.floor(P.Frames/math.max(P.FrameTime,0.001)+0.5) P.Frames=0 P.FrameTime=0 end
+			P.Clock += dt P.FPS = Env.CurrentFPS or 0
+
 			if P.Clock < P.HUDPeriod then return end P.Clock = 0
 			if P.FovEnabled then applyCamera() end
 			if P.TrailEnabled then updateTrail() end
@@ -8383,7 +8560,7 @@ __BUNDLE_MODULES["features/extras/v24_v26"] = function(GP)
 				local speed = r and string.format("%.1f",r.AssemblyLinearVelocity.Magnitude) or "n/a"
 				hud.Text = string.format("  FPS %d | PLAYERS %d\n  HP %s | SPEED %s\n  POS %s\n  SESSION %dm %ds\n  LOCAL CLIENT",P.FPS,#Svc.Players:GetPlayers(),hp,speed,pos,math.floor((os.clock()-P.Start)/60),math.floor((os.clock()-P.Start)%60))
 			end
-		end))
+		end, 0.50, 0.10))
 		Env.V25Cleanup = function()
 			stop() restoreCameras() P.ZoomEnabled = false applyZoom() restoreJump() clearTrail()
 			UI.chH.Visible = true UI.chV.Visible = true
@@ -9035,8 +9212,12 @@ __BUNDLE_MODULES["features/esp_builder"] = function(GP)
 			end
 			for id,n in pairs(Nodes) do if not seen[id] then hide(n) if os.clock()-n.LastSeen>2 then destroy(n) Nodes[id]=nil end end end
 			builderVisible=true
-			if statusLabel and statusClock>=0.25 then
-				statusClock=0 statusLabel.Text=string.format("LIVE: %d / %d | target %.0f ms | %.0f Hz (%.1f ms)",count,C.MaxEntities,C.UpdateInterval*1000,1/math.max(frameTime,0.0005),frameTime*1000)
+			Env._builderDrawCount = (Env._builderDrawCount or 0) + 1
+			if statusLabel and statusClock>=0.5 then
+				local realHz = (Env._builderDrawCount or 0) / math.max(statusClock, 0.01)
+				Env._builderDrawCount = 0
+				statusClock = 0
+				statusLabel.Text=string.format("LIVE: %d / %d | target %.0f ms | %.0f Hz (%.1f ms)",count,C.MaxEntities,C.UpdateInterval*1000,realHz,step*1000)
 			end
 		end
 		-- One ESP state: Visuals/Players and this editor update the same values.
@@ -9600,7 +9781,7 @@ __BUNDLE_MODULES["features/esp_builder"] = function(GP)
 				if floating.Visible then drawPreview(floatingCanvas,floatingNode,step) end
 			end
 			if not C.Enabled and statusLabel then statusLabel.Text="LIVE: off | Preview uses the same drawing code as live ESP." end
-		end))
+		end, 0.20, 0.08))
 		Env.BuilderFault=function(message)
 			C.Enabled=false State.MasterESP=false Env.HideBuilder() refreshControls()
 			warn("[GamePro] Builder disabled after error:",message) Notify("ESP Builder","Rendering error; builder stopped. Check Studio Output.","Warn")
@@ -10379,7 +10560,7 @@ __BUNDLE_MODULES["config/manager"] = function(GP)
 				elseif dirty then notice.Text="●  Ungespeicherte Änderungen" notice.TextColor3=Colors.Warning
 				else notice.Text="✓  Keine offenen Änderungen" notice.TextColor3=Colors.Success end
 				if modalVisible then title.Text="Profile · "..notice.Text title.TextColor3=notice.TextColor3 end
-			end,1),notice)
+			end, 1.00, 0.50),notice)
 		end
 
 		local cSearchRow = Instance.new("Frame", gCfgList.Frame)
@@ -12441,7 +12622,7 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 				if not UI.mainContainer.Visible or not SubProf.Page.Visible then return end
 				clock+=dt
 				if clock>=1 then clock=0 view.Text=Env.HeartbeatReport() end
-			end,1.5),view)
+			end, 1.50, 1.00),view)
 			inspector:FullButton("Jetzt aktualisieren",function() view.Text=Env.HeartbeatReport() end)
 		end
 
@@ -14113,10 +14294,19 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 
 					-- T130: Unified Version table matches CONSTANTS, Brand & GUI name
 					local t130Ok = (GP.Version ~= nil)
+						and (type(GP.Version.Major) == "number" and GP.Version.Major >= 54)
+						and (GP.Version.SemVer == string.format("%d.%d.%d", GP.Version.Major, GP.Version.Minor, GP.Version.Patch))
+						and (GP.Version.Full == string.format("v%d.%d.%d-%s", GP.Version.Major, GP.Version.Minor, GP.Version.Patch, GP.Version.Platform))
+						and (GP.Version.GuiName == string.format("GameProSuiteV%d_%d", GP.Version.Major, GP.Version.Minor))
 						and (CONSTANTS.SCRIPT_VERSION == GP.Version.Full)
-						and (GP.Version.Major == 54)
+						and (CONSTANTS.REPORT_SCHEMA_VERSION == GP.Version.Full)
+						and (CONSTANTS.PROFILE_SCHEMA_VERSION == GP.Version.ProfileSchema)
 						and (UI.gui and UI.gui.Name == GP.Version.GuiName)
 					check("T130 Unified Version Consistency Across Script", t130Ok)
+
+
+
+
 
 					-- ========================================================================
 					-- V54.2 SELF-TESTS (T131–T150): Auto-Save Sync, Migration Read-Errors,
@@ -15495,11 +15685,11 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 		local mClock, mFrames, mTime, mFPS = 0, 0, 0, 0
 		TrackConn(Env.OnHeartbeat("Developer",function(dt)
 			if not State.Running then return end
-			mFrames += 1 mTime += dt mClock += dt
-			if mTime >= 0.5 then
-				mFPS = math.floor(mFrames / math.max(mTime, 0.001) + 0.5)
-				mFrames = 0 mTime = 0
-			end
+			mClock += dt mFPS = Env.CurrentFPS or 0
+
+
+
+
 			if mClock >= 0.2 then
 				mClock = 0
 				if metricsEnabled and not State.Streamproof then
@@ -15545,7 +15735,7 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 					dbgRayPart.CFrame = CFrame.lookAt((startPos + endPos) * 0.5, endPos)
 				end
 			end
-		end))
+		end, 0.50, 0.20))
 
 		Env.DevSuiteCleanup = function()
 			clearDebugGizmos()
@@ -16059,7 +16249,7 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP)
 				netLbl.Text=string.format("FPS: %d | Lua: %.1f MB (Delta %+.1f MB)\nNet: %.1f kbit/s in | %.1f kbit/s out | %s",
 					curFps,curMem,delta,recv,send,Env.FormatTime())
 			end
-		end))
+		end, 1.50, 0.50))
 	end
 
 end
@@ -16503,7 +16693,7 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 
 			gFrames += 1 gTime += dt v32Clock += dt
 			if gTime >= 0.4 then
-				gFPS = math.floor(gFrames / math.max(gTime, 0.001) + 0.5)
+				gFPS = Env.CurrentFPS or 0
 				gFrames = 0 gTime = 0
 				table.remove(fpsHistory, 1)
 				table.insert(fpsHistory, gFPS)
@@ -16532,7 +16722,7 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 					#Env.Connections, Env.PrunedConnectionsTotal or 0, Env.LastPrunedCount or 0, tostring(game.PlaceId)
 				)
 			end
-		end))
+		end, 0.15, 0.05))
 
 		-- ------------------------------------------------------------------------
 		-- SUB-TAB 4: ANTI-TROLLING & SCHUTZ-FUNKTIONEN (12x Anti-Troll Shield)
@@ -16545,11 +16735,46 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 			State.NotifyOnDetection = s
 		end, {Gear = false, KeepOnDisarm = true, Info = "Zeigt gedrosselte Warn-Toasts an, wenn ein Anti-Troll-Schutz ausloest."})
 
-		local function restorePhaseCollision()
-			for part, orig in pairs(Env.PhaseOriginalCollide) do
-				if part and part.Parent then part.CanCollide = orig end
+		-- Bug 3 Fix: Getrennte Kollisions-Quellen (Phase vs. AntiFling) mit sauberer Wiederherstellung
+		Env.PhaseCollideSources = Env.PhaseCollideSources or { Phase = {}, AntiFling = {}, AntiBang = {} }
+		local function setPartPhaseDisable(part, sourceKey)
+			if not part or not part:IsA("BasePart") then return end
+			if Env.PhaseOriginalCollide[part] == nil then
+				Env.PhaseOriginalCollide[part] = part.CanCollide
 			end
-			table.clear(Env.PhaseOriginalCollide)
+			Env.PhaseCollideSources[sourceKey][part] = true
+			if part.CanCollide then part.CanCollide = false end
+		end
+		local function releasePhaseSource(sourceKey, keepSet)
+			local srcMap = Env.PhaseCollideSources[sourceKey]
+			if not srcMap then return end
+			for part in pairs(srcMap) do
+				if not keepSet or not keepSet[part] then
+					srcMap[part] = nil
+					local stillHeld = false
+					for otherKey, otherMap in pairs(Env.PhaseCollideSources) do
+						if otherKey ~= sourceKey and otherMap[part] then stillHeld = true break end
+					end
+					if not stillHeld then
+						local orig = Env.PhaseOriginalCollide[part]
+						if part and part.Parent and orig ~= nil then part.CanCollide = orig end
+						Env.PhaseOriginalCollide[part] = nil
+					end
+				end
+			end
+		end
+		local function restorePhaseCollision(sourceKey)
+			if sourceKey then
+				releasePhaseSource(sourceKey, nil)
+			else
+				for part, orig in pairs(Env.PhaseOriginalCollide) do
+					if part and part.Parent then part.CanCollide = orig end
+				end
+				table.clear(Env.PhaseOriginalCollide)
+				table.clear(Env.PhaseCollideSources.Phase)
+				table.clear(Env.PhaseCollideSources.AntiFling)
+				table.clear(Env.PhaseCollideSources.AntiBang)
+			end
 		end
 
 		local function restoreBlindEffects()
@@ -16588,13 +16813,26 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 			Notify("Anti-Troll", string.format("%d Core-Schilde aktiviert!", enabledCount), "Success")
 		end, Colors.GreenBtn)
 
-		-- 1. Anti-Fling
+		Env.SetAntiFlingEnabled = function(s, silentNotify)
+			local on = (s == true)
+			Env.AntiProtections.AntiFling = on
+			Env.AntiTrollConfig.AntiFling.Enabled = on
+			Env.SyncToggleVisual("Anti-Fling (Physics Shield)", on)
+			Env.SyncToggleVisual("Anti-Fling (V40 Detailed)", on)
+			if on and Env.CachedRoot then Env.LastSafeCFrame = Env.CachedRoot.CFrame end
+			if not on then restorePhaseCollision("AntiFling") end
+			if not silentNotify then
+				Notify("Anti-Troll", on and "Anti-Fling aktiv (schuetzt vor Physik-Glitches)." or "Anti-Fling aus.", "Info")
+			end
+		end
 		Env.BindNextPreset("AntiFling","toggle")
 		gTrollL:Toggle("Anti-Fling (Physics Shield)", false, function(s)
-			Env.AntiProtections.AntiFling = s
-			Env.AntiTrollConfig.AntiFling.Enabled = s
-			if s and Env.CachedRoot then Env.LastSafeCFrame = Env.CachedRoot.CFrame end
-			Notify("Anti-Troll", s and "Anti-Fling aktiv (schuetzt vor Physik-Glitches)." or "Anti-Fling aus.", "Info")
+			Env.SetAntiFlingEnabled(s)
+
+
+
+
+
 		end, {Gear = true, Info = "Daempft extreme Geschwindigkeits-Spikes und Kollision mit Flingern. Pausiert bei eigenen Move-Mods (Fly/FastRun/Noclip/VehicleFly/FlingActive) sowie angepasstem WalkSpeed/JumpPower bis Reset auf Standard (16/50)."})
 
 		-- 2. Anti-Bring
@@ -16647,7 +16885,7 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 		gTrollL:Toggle("Character Phase (No Player Collision)", false, function(s)
 			Env.AntiProtections.CharacterPhase = s
 			Env.AntiTrollConfig.CharacterPhase.Enabled = s
-			if not s then restorePhaseCollision() end
+			if not s then restorePhaseCollision("Phase") end
 		end, {Gear = true, Info = "Schaltet lokal die Kollision mit anderen Spielern ab, damit dich niemand blockieren kann."})
 
 		-- 13. Anti-Void (V43.5)
@@ -16699,7 +16937,7 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 		gTrollL:Toggle("Anti-Bang / Anti-Orbit Guard", false, function(s)
 			Env.AntiProtections.AntiBang = s
 			Env.AntiTrollConfig.AntiBang.Enabled = s
-			if not s and not Env.AntiProtections.CharacterPhase then restorePhaseCollision() end
+			if not s then restorePhaseCollision("AntiBang") end
 		end, {Gear = true, Info = "Erkennt Spieler, die extrem nah (<2.5 st) in deinen Charakter clippen/orbiten, schaltet deren Kollision lokal ab und weicht aus."})
 
 		-- 20. Anti-ToolDrop (V47: recovers equipped tool if forcibly dropped into workspace)
@@ -16868,6 +17106,7 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 
 		-- Anti-Troll Heartbeat Loop (fast, lightweight, zero-leak; callable via Env.RunAntiTrollTick for real integration self-tests)
 		local trollSlowClock = 0
+		local keepPhase,keepFling,keepBang={},{},{}
 		Env.RunAntiTrollTick = function(dt, sim, testEnv, testState)
 			local Env,State = testEnv or Env, testState or State
 			if not State.Running then return end
@@ -17309,28 +17548,53 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 				trollSlowClock = 0
 				local phaseOn = (ap.CharacterPhase or (atc.CharacterPhase and atc.CharacterPhase.Enabled)) and not Env.AntiTrollSelfActive.CharacterPhase()
 				local flingOn = (ap.AntiFling or (atc.AntiFling and atc.AntiFling.Enabled)) and not Env.AntiTrollSelfActive.AntiFling()
+				table.clear(keepPhase); table.clear(keepFling); table.clear(keepBang)
 				if phaseOn or flingOn then
 					for _, plr in ipairs(Svc.Players:GetPlayers()) do
 						if plr ~= player and plr.Character then
 							local oRoot = plr.Character:FindFirstChild("HumanoidRootPart")
 							local isFlinger = flingOn and oRoot and (oRoot.AssemblyAngularVelocity.Magnitude > 35 or oRoot.AssemblyLinearVelocity.Magnitude > 110)
 							if phaseOn or isFlinger then
-								if isFlinger then
-									Env.NotifyDetection("Anti-Fling", plr.UserId, "Neutralized flinger: " .. plr.DisplayName, "Warn")
-								end
+								if isFlinger then Env.NotifyDetection("Anti-Fling", plr.UserId, "Neutralized flinger: " .. plr.DisplayName, "Warn") end
 								for _, part in ipairs(plr.Character:GetDescendants()) do
-									if part:IsA("BasePart") and part.CanCollide then
-										if Env.PhaseOriginalCollide[part] == nil then Env.PhaseOriginalCollide[part] = true end
-										part.CanCollide = false
+									if part:IsA("BasePart") then
+										if phaseOn then setPartPhaseDisable(part, "Phase"); keepPhase[part] = true end
+										if isFlinger then setPartPhaseDisable(part, "AntiFling"); keepFling[part] = true end
 									end
 								end
 							end
 						end
 					end
-					for part in pairs(Env.PhaseOriginalCollide) do
-						if not part or not part.Parent then Env.PhaseOriginalCollide[part] = nil end
-					end
 				end
+				releasePhaseSource("Phase", keepPhase)
+				releasePhaseSource("AntiFling", keepFling)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 				if ap.AntiBlindBlur and not Env.AntiTrollSelfActive.AntiBlindBlur() then
 					local clearedBlind = false
@@ -17436,9 +17700,9 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 							if oRoot and (oRoot.Position - root.Position).Magnitude < 2.5 and oRoot.AssemblyLinearVelocity.Magnitude > 18 then
 								if recover then
 									for _, p in ipairs(plr.Character:GetDescendants()) do
-										if p:IsA("BasePart") and p.CanCollide then
-											if Env.PhaseOriginalCollide[p] == nil then Env.PhaseOriginalCollide[p] = true end
-											p.CanCollide = false
+										if p:IsA("BasePart") then setPartPhaseDisable(p,"AntiBang") keepBang[p]=true
+
+
 										end
 									end
 								end
@@ -17455,7 +17719,7 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 						end
 					end
 				end
-
+				releasePhaseSource("AntiBang",keepBang)
 				-- 16c. Anti-ToolDrop (V47: re-parents forcibly dropped tool back to Backpack)
 				if (ap.AntiToolDrop or (atc.AntiToolDrop and atc.AntiToolDrop.Enabled)) and char and not Env.AntiTrollSelfActive.AntiToolDrop() then
 					local curTool = char:FindFirstChildOfClass("Tool")
@@ -17512,7 +17776,7 @@ __BUNDLE_MODULES["features/protection"] = function(GP)
 				end
 			end
 		end
-		TrackConn(Env.OnHeartbeat("AntiTroll",function(dt) Env.RunAntiTrollTick(dt) end))
+		TrackConn(Env.OnHeartbeat("AntiTroll",function(dt) Env.RunAntiTrollTick(dt) end, 0.10, 0.05))
 
 		Env.V32Cleanup = function()
 			restorePhaseCollision()
@@ -17753,7 +18017,7 @@ __BUNDLE_MODULES["features/extras/v37_v38"] = function(GP)
 					else stop() macStatus.Text = "Frames: " .. #Env.macroFrames .. " | Done" end
 				end
 			end
-		end))
+		end, 0.033, 0.016))
 	end
 
 	-- ============================================================================
@@ -18124,7 +18388,7 @@ __BUNDLE_MODULES["features/extras/v37_v38"] = function(GP)
 			else
 				pingHud.Visible = false
 			end
-		end))
+		end, 0.05, 0.016))
 		Env.V38Cleanup = function()
 			State.VehicleFly = false
 			State.PerWeaponSmoothing = false
@@ -18906,7 +19170,7 @@ __BUNDLE_MODULES["features/extras/v39_v40"] = function(GP)
 			routeStatus()
 			if r.index==#r.path then Env.StopRoute() Notify("Route","Letzter Punkt erreicht.","Info")
 			else r.index+=1 r.remaining=r.delay end
-		end),routeNote)
+		end, 0.10, 0.05),routeNote)
 		local stopRoute=Env.StopRoute
 		Env.StopRoute=function() stopRoute() if routeNote.Parent then routeStatus() end end
 		local function rebuildWpList()
@@ -19030,7 +19294,7 @@ __BUNDLE_MODULES["features/extras/v39_v40"] = function(GP)
 			sparkTick = 0
 			if not sparkEnabled or State.Streamproof then return end
 
-			local curFps = math.floor(sparkFrames / math.max(sparkTime, 0.001) + 0.5)
+			local curFps = Env.CurrentFPS or 0
 			sparkFrames, sparkTime = 0, 0
 			local curMem = gcinfo() / 1024
 			local curPng = 0
@@ -19056,7 +19320,7 @@ __BUNDLE_MODULES["features/extras/v39_v40"] = function(GP)
 			drawBars(fpsBars, fpsHist, 120, function(v) return v >= 50 and Colors.Success or (v >= 30 and Colors.Warning or Colors.Danger) end)
 			drawBars(memBars, memHist, 250, function(v) return v <= 100 and Colors.Success or (v <= 180 and Colors.Warning or Colors.Danger) end)
 			drawBars(pngBars, pngHist, 250, function(v) return v <= 80 and Colors.Success or (v <= 150 and Colors.Warning or Colors.Danger) end)
-		end))
+		end, 0.25, 0.05))
 
 		-- ========================================================================
 		-- V40.0 SCHUTZ: DETAILED ANTI-TROLL CONFIG & DETECTIONS BROWSER
@@ -19064,8 +19328,9 @@ __BUNDLE_MODULES["features/extras/v39_v40"] = function(GP)
 		local SubATCfg = CatSchutzV40:AddSubTab("B", "Anti-Troll Config")
 		local gATF = SubATCfg:AddGroupbox("Left", "B", "Anti-Fling & Anti-Bring Config")
 		gATF:Toggle("Anti-Fling (V40 Detailed)", false, function(s)
-			Env.AntiProtections.AntiFling = s
-			Env.AntiTrollConfig.AntiFling.Enabled = s
+			Env.SetAntiFlingEnabled(s)
+
+
 		end, {Gear = false, Info = "Pausiert waehrend eigener Move-Mods (inkl. FlingActive-Trade-off) und custom WalkSpeed/JumpPower bis Reset auf 16/50."})
 		gATF:Dropdown("Anti-Fling Mode", {"Notify+Recover", "Notify only", "Recover only"}, 1, function(v)
 			Env.AntiTrollConfig.AntiFling.Mode = v
@@ -19764,7 +20029,7 @@ __BUNDLE_MODULES["features/extras/v41_v42"] = function(GP)
 				end
 			end
 			for i = sIdx + 1, #Env.SoundESPPool do Env.SoundESPPool[i].Visible = false end
-		end))
+		end, 0.65, 0.25))
 
 		Env.V42Cleanup = function()
 			Env.TargetSwitchBlockUntil = 0
@@ -19957,7 +20222,7 @@ __BUNDLE_MODULES["features/runtime_loop"] = function(GP)
 				local step=clock clock=0
 				if Runtime.FlushUI(step) then Env.UIStateDirty=false end
 			end
-		end))
+		end, 0.30, 0.05))
 		Runtime.FlushUI(0)
 	end
 
@@ -19979,17 +20244,46 @@ __BUNDLE_MODULES["features/runtime_loop"] = function(GP)
 	do
 		local okId,guid=pcall(function() return Svc.Http:GenerateGUID(false) end)
 		local bindName="GameProESP_"..tostring(player.UserId).."_"..(okId and guid or tostring(math.random(1,1000000000)))
-		local drawElapsed=0
+		local schedAccum, sinceDraw = 0, 0
 		local function renderESP(dt)
 			if not State.Running then return end
-			if not camera or (Env.BuilderNeedsEntities and not Env.BuilderNeedsEntities()) then if Env.HideBuilder then Env.HideBuilder() end return end
-			drawElapsed+=dt
-			if Env.LowPower and drawElapsed<1/24 then return end
-			dt=drawElapsed drawElapsed=0
-			local entities=GetAllEntities(false)
-			local ok,message=Runtime.Safe("ESP renderer",Env.RenderBuilder,entities,dt)
+			if not camera or (Env.BuilderNeedsEntities and not Env.BuilderNeedsEntities()) then
+				if Env.HideBuilder then Env.HideBuilder() end
+				schedAccum, sinceDraw = 0, 0
+				return
+			end
+			schedAccum += dt
+			sinceDraw += dt
+			if Env.LowPower then
+				local lpStep = 1 / 24
+				if schedAccum < lpStep then return end
+				schedAccum = math.min(schedAccum - lpStep, lpStep)
+			else
+				schedAccum = 0
+			end
+			local drawDt = sinceDraw
+			sinceDraw = 0
+			local entities = GetAllEntities(false)
+			local ok, message = Runtime.Safe("ESP renderer", Env.RenderBuilder, entities, drawDt)
 			if not ok and Env.BuilderFault then Env.BuilderFault(message) end
 		end
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 		local ok=pcall(function() Svc.Run:BindToRenderStep(bindName,Enum.RenderPriority.Camera.Value+1,renderESP) end)
 		if ok then
 			TrackConn({Disconnect=function() pcall(function() Svc.Run:UnbindFromRenderStep(bindName) end) end})
@@ -20772,7 +21066,7 @@ Env.BindingToggleObj.Modifier = modifier
 				end
 				table.sort(rows) audio.Text=#rows>0 and table.concat(rows,"\n") or "Keine räumlichen Sounds in Reichweite."
 			end
-		end,.1),summary)
+		end, 0.10, 0.05),summary)
 	end
 	do
 		local panel=Instance.new("Frame",UI.mainContainer)
@@ -21168,6 +21462,18 @@ __BUNDLE_MODULES["features/v52_suite"] = function(GP)
 	-- Bug 1 & Bug 2 Fix: Preserve user's BlurSize & Auto-Potato with 5s down / 15s up hysteresis
 	local gPerf = SubThemes:AddGroupbox("Right", "C", "Performance-Modus (PC)")
 	local setPerfDropdown = nil
+	V52.CustomPerf = V52.CustomPerf or { Motion = 0.5, HUDRateHz = 10, LowPower = false, BlurSize = nil }
+	
+	local function restoreBlur()
+		if V52.SavedUserBlur ~= nil then
+			State.BlurSize = V52.SavedUserBlur
+			V52.SavedUserBlur = nil
+		end
+		if UI.menuBlur and UI.mainContainer and UI.mainContainer.Visible and not State.Streamproof then
+			UI.menuBlur.Size = State.BlurSize
+		end
+	end
+	
 	local function applyPerfProfile(mode, isAuto)
 		if not isAuto then
 			V52.ManualPerfMode = mode
@@ -21175,59 +21481,290 @@ __BUNDLE_MODULES["features/v52_suite"] = function(GP)
 			V52.LowFpsSec = 0
 			V52.HighFpsSec = 0
 		end
-		if mode == "Potato" and V52.PerfMode ~= "Potato" then
+		local disablesBlur = (mode == "Potato" or mode == "Performance")
+		local prevDisabledBlur = (V52.PerfMode == "Potato" or V52.PerfMode == "Performance")
+		if disablesBlur and not prevDisabledBlur then
 			V52.SavedUserBlur = State.BlurSize
 		end
 		V52.PerfMode = mode
-		if mode == "Ultra" then
-			Env.UIMotionFactor = 1.0
-			Env.LowPower = false
-			V52.HUDRateHz = 30
-			if V52.SavedUserBlur ~= nil then
-				State.BlurSize = V52.SavedUserBlur
-				V52.SavedUserBlur = nil
-			end
-			if UI.menuBlur and UI.mainContainer and UI.mainContainer.Visible and not State.Streamproof then
-				UI.menuBlur.Size = State.BlurSize
-			end
+		if mode == "Extreme" then
+			Env.UIMotionFactor = 1.0; V52.HUDRateHz = 20; restoreBlur()
+		elseif mode == "Ultra" then
+			Env.UIMotionFactor = 1.0; V52.HUDRateHz = 15; restoreBlur()
 		elseif mode == "Balanced" then
-			Env.UIMotionFactor = 0.5
-			Env.LowPower = false
-			V52.HUDRateHz = 10
-			if V52.SavedUserBlur ~= nil then
-				State.BlurSize = V52.SavedUserBlur
-				V52.SavedUserBlur = nil
-			end
-			if UI.menuBlur and UI.mainContainer and UI.mainContainer.Visible and not State.Streamproof then
-				UI.menuBlur.Size = State.BlurSize
-			end
+			Env.UIMotionFactor = 0.5; V52.HUDRateHz = 10; restoreBlur()
+		elseif mode == "Performance" then
+			Env.UIMotionFactor = 0.25; V52.HUDRateHz = 5
+			State.BlurSize = 0; if UI.menuBlur then UI.menuBlur.Size = 0 end
 		elseif mode == "Potato" then
-			Env.UIMotionFactor = 0
-			Env.LowPower = true
-			V52.HUDRateHz = 2
-			State.BlurSize = 0
-			if UI.menuBlur then UI.menuBlur.Size = 0 end
+			Env.UIMotionFactor = 0; V52.HUDRateHz = 2
+			State.BlurSize = 0; if UI.menuBlur then UI.menuBlur.Size = 0 end
+		elseif mode == "Custom" then
+			local cp = V52.CustomPerf
+			Env.UIMotionFactor = math.clamp(tonumber(cp.Motion) or 0.5, 0, 1)
+			V52.HUDRateHz = math.clamp(tonumber(cp.HUDRateHz) or 10, 1, 30)
+			if cp.BlurSize ~= nil then State.BlurSize = cp.BlurSize; V52.SavedUserBlur = nil end
+			restoreBlur()
 		end
+		if Env.RecomputePerformanceState then Env.RecomputePerformanceState() else Env.LowPower = disablesBlur end
 		Notify("Performance", "Profil aktiv: " .. mode .. " (" .. tostring(V52.HUDRateHz) .. " Hz HUD)", "Info")
 	end
-	setPerfDropdown = gPerf:Dropdown("Leistungsprofil", {"Ultra", "Balanced", "Potato"}, 2, function(v) applyPerfProfile(v, false) end)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+	setPerfDropdown = gPerf:Dropdown("Leistungsprofil", {"Extreme", "Ultra", "Balanced", "Performance", "Potato", "Custom"}, 3, function(v) applyPerfProfile(v, false) end)
 	local function setAutoPerfFPS(v)
-		V52.AutoPerfFPS = (v == true)
+		local on = (v == true)
+		V52.AutoPerfFPS = on
 		V52.LowFpsSec = 0
 		V52.HighFpsSec = 0
-		-- Bug 3 Fix: Beim Abschalten von Auto-Potato das vorherige manuelle Profil wiederherstellen
-		if not V52.AutoPerfFPS and V52.AutoPotatoActive then
+		Env.SyncToggleVisual("Auto-Potato (Adaptive FPS-Automatik)", on)
+		Env.SyncToggleVisual("Adaptive Performance Automatik", on)
+		if not on and V52.AutoPotatoActive then
 			V52.AutoPotatoActive = false
 			local target = V52.ManualPerfMode or "Balanced"
 			applyPerfProfile(target, true)
 			if setPerfDropdown then pcall(setPerfDropdown, target, true) end
 		end
 	end
-	gPerf:Toggle("Auto-Potato (<35 FPS 5s / >50 FPS 15s)", false, setAutoPerfFPS, {Gear=false})
+
+
+
+
+
+
+
+
+
+
+
+	gPerf:Toggle("Auto-Potato (Adaptive FPS-Automatik)", false, setAutoPerfFPS, {Gear=false})
 	Env.V52ApplyPerfProfile = applyPerfProfile
 	Env.V52SetAutoPerfFPS = setAutoPerfFPS
 	Env.V52SetPerfDropdown = setPerfDropdown
 	gPerf:Slider("Speicherwarnung ab (MB Lua)", 100, 1024, 250, " MB", function(v) V52.MemWarnMB = v end)
+	gPerf:Toggle("Profiler-Messung aktiv (V56)", true, function(v) Env.ProfilerEnabled = v end, {Gear=false, KeepOnDisarm=true})
+
+	Env.V56Benchmark = { Running = false, CancelRequested = false, LastResult = nil, LastError = nil }
+	
+	Env.CancelFPSBenchmark = function()
+		if not Env.V56Benchmark.Running then return false end
+		Env.V56Benchmark.CancelRequested = true
+		return true
+	end
+	
+	Env.RunFPSBenchmark = function(phaseSec)
+		if Env.V56Benchmark.Running then return false, "already_running" end
+		phaseSec = math.clamp(tonumber(phaseSec) or 10, 2, 30)
+		Env.V56Benchmark.Running = true
+		Env.V56Benchmark.CancelRequested = false
+		Env.V56Benchmark.LastError = nil
+		Notify("V56.1 Benchmark", "FPS-Benchmark gestartet (" .. tostring(phaseSec * 3) .. "s)...", "Info")
+	
+		task.spawn(function()
+			local origMenu = UI.mainContainer and UI.mainContainer.Visible
+			local origHUD = {}
+			for id, w in pairs(V52.HUDWidgets or {}) do
+				origHUD[id] = { Enabled = w.Enabled, Visible = w.Frame and w.Frame.Visible or false }
+			end
+			local function setBenchHUD(on)
+				local cnt = 0
+				for _, w in pairs(V52.HUDWidgets or {}) do
+					w.Enabled = (on == true)
+					if w.Frame then w.Frame.Visible = (on == true) and not Env.IsHUDHidden() end
+					if on then cnt += 1 end
+				end
+				return cnt
+			end
+	
+			local results = { version = GP.Version.SemVer, timestamp = os.date("%Y-%m-%d %H:%M:%S"), phases = {}, aborted = false }
+			local okRun, runErr = xpcall(function()
+				local phases = {
+					{ name = "Basis (Menue zu, HUD aus)", menu = false, hud = false },
+					{ name = "Menue offen (HUD aus)", menu = true, hud = false },
+					{ name = "Menue offen + HUD aktiv", menu = true, hud = true },
+				}
+				for _, ph in ipairs(phases) do
+					if not State.Running or Env.V56Benchmark.CancelRequested then
+						results.aborted = true
+						break
+					end
+					if Env.SetMenuVisible then pcall(Env.SetMenuVisible, ph.menu) end
+					local hudCount = setBenchHUD(ph.hud)
+					local tStart = os.clock()
+					local samples = {}
+					while State.Running and not Env.V56Benchmark.CancelRequested and (os.clock() - tStart) < phaseSec do
+						table.insert(samples, Svc.Run.RenderStepped:Wait())
+					end
+					if not State.Running or Env.V56Benchmark.CancelRequested then results.aborted=true break end
+					local m = Runtime.ComputeFrameMetrics(samples, os.clock() - tStart)
+					table.insert(results.phases, {
+						name = ph.name, hudWidgets = hudCount, avgFPS = m.AvgFPS,
+						low1FPS = m.Low1FPS, low01FPS = m.Low01FPS, p95Ms = m.P95FrameMs,
+						peakMs = m.PeakFrameMs, samples = m.SampleCount,
+					})
+				end
+			end, debug.traceback)
+	
+			-- Garantierte Wiederherstellung auch bei Fehler oder Abbruch
+			for id, st in pairs(origHUD) do
+				local w = V52.HUDWidgets[id]
+				if w then
+					w.Enabled = st.Enabled
+					if w.Frame then pcall(function() w.Frame.Visible = st.Visible end) end
+				end
+			end
+			if Env.SetMenuVisible and origMenu ~= nil then pcall(Env.SetMenuVisible, origMenu) end
+			Env.V56Benchmark.LastResult = results
+			Env.V56Benchmark.Running = false
+			Env.V56Benchmark.CancelRequested = false
+	
+			if not okRun then
+				Env.V56Benchmark.LastError = tostring(runErr)
+				Runtime.Log("ERROR", "FPS-Benchmark: " .. tostring(runErr))
+				Notify("V56.1 Benchmark", "Fehler im Benchmark (Zustand wiederhergestellt).", "Alert")
+			elseif results.aborted then
+				Notify("V56.1 Benchmark", "Benchmark abgebrochen (Zustand wiederhergestellt).", "Warn")
+			else
+				local okE, jsonOut = pcall(function() return Svc.Http:JSONEncode(results) end)
+				if okE and type(jsonOut) == "string" then
+					Env.TryShowText("V56.1 FPS-Benchmark Ergebnis (JSON)", jsonOut)
+				end
+				Notify("V56.1 Benchmark", "Benchmark abgeschlossen!", "Success")
+			end
+		end)
+		return true
+	end
+	
+	gPerf:FullButton("V56.1 FPS-Benchmark starten (3 Phasen)", function() Env.RunFPSBenchmark(10) end)
+	gPerf:FullButton("V56.1 FPS-Benchmark abbrechen", function() Env.CancelFPSBenchmark() end)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+	-- V56 Feature 6.3 & 6.4: Erweiterter Task-Manager & Memory-Leak-Detector
+	Env.V56MemSnapshots = Env.V56MemSnapshots or { { Label = "Start", Time = os.date("%H:%M:%S"), MB = math.floor((gcinfo() / 1024) * 100 + 0.5) / 100, Conns = #Env.Connections } }
+	local function snapshotMemory()
+	 local history=Env.V56MemSnapshots
+	 local mb=gcinfo()/1024
+	 table.insert(history,{Label="Messung",Time=os.date("%H:%M:%S"),MB=mb,Conns=#Env.Connections})
+	 if #history>30 then table.remove(history,2) end
+	 return mb
+	end
+	local nextSnapshot=os.clock()+60
+	gPerf:Dropdown("Messfenster",{"1s","5s","30s","session"},2,function(v) Env.TaskManagerWindow=v end)
+	gPerf:FullButton("V56.1 Task-Manager & Speicherbericht", function()
+	 local nowMB=snapshotMemory()
+	 local baseSnap = Env.V56MemSnapshots[1]
+	 local deltaMB = nowMB - (baseSnap and baseSnap.MB or nowMB)
+	 local deltaConns = #Env.Connections - (baseSnap and baseSnap.Conns or #Env.Connections)
+	 local n = #Env.V56MemSnapshots
+
+
+
+
+
+		local lines = {
+			"=== V56.1 Laufzeit (ms/s) ===",
+			Env.TopJobs(),
+			"",
+			string.format("=== V56 MEMORY-LEAK-DETECTOR (Delta: %+.2f MB) ===", deltaMB),
+			string.format("Aktive Verbindungen: %d | Geprunt gesamt: %d", #Env.Connections, Env.PrunedConnectionsTotal or 0),
+		}
+		for _, snap in ipairs(Env.V56MemSnapshots) do
+			table.insert(lines, string.format("[%s] %-10s: %.2f MB | %d Conns", snap.Time, snap.Label, snap.MB, snap.Conns))
+		end
+		table.insert(lines,string.format("Verbindungen seit Start: %+.0f",deltaConns))
+		local sustainedLeak = false
+		if n >= 4 and deltaMB > 40 then
+			local s1, s2, s3 = Env.V56MemSnapshots[n - 2], Env.V56MemSnapshots[n - 1], Env.V56MemSnapshots[n]
+			if s1.MB < s2.MB and s2.MB < s3.MB and (s3.MB - s1.MB) >= 15 then
+				sustainedLeak = true
+			end
+		end
+		if sustainedLeak then
+			table.insert(lines, "WARNUNG: Anhaltender Aufwaertstrend ueber 3 Messpunkte (>+40 MB gesamt, >=+15 MB Trend)!")
+		elseif deltaMB > 40 then
+			table.insert(lines, "Hinweis: Einmaliger Anstieg >40 MB (noch kein bestaetigter Leak-Trend).")
+		end
+
+
+		Env.TryShowText("V56 Task-Manager & Memory-Leak-Detector", table.concat(lines, "\n"))
+	end)
 
 	-- ==== 3. HUD- & WIDGET-EDITOR (Eigener SubTab) ====
 	local SubHUD = CatHome:AddSubTab("O", "HUD Editor")
@@ -22424,25 +22961,40 @@ __BUNDLE_MODULES["features/v52_suite"] = function(GP)
 			end
 		end
 
+		-- Bug 6 Fix: Getrennte HUD-Aktualisierungsraten + Aenderungspruefung
 		hudAccum = hudAccum + dt
 		local hudPeriod = 1 / math.max(V52.HUDRateHz or 10, 1)
 		if hudAccum >= hudPeriod then
-			hudAccum = 0
+			hudAccum = math.min(hudAccum - hudPeriod, hudPeriod)
 			local w = V52.HUDWidgets
-			if w.FPS.Enabled then w.FPS.Frame.Text = string.format("FPS: %d", Env.CurrentFPS or 0) end
-			if w.Ping.Enabled then w.Ping.Frame.Text = string.format("Ping: %d ms", Env.CurrentPingMs or 0) end
-			if w.Clock.Enabled then w.Clock.Frame.Text = "Zeit: " .. os.date("%H:%M:%S") end
-			if w.RAM.Enabled then w.RAM.Frame.Text = string.format("Lua: %.1f MB", gcinfo() / 1024) end
+			local nowH = os.clock()
+			local function setHudTxt(frame, txt)
+				if frame and frame.Text ~= txt then frame.Text = txt end
+			end
+			if w.FPS.Enabled and (nowH - (V52._hudFpsT or 0)) >= 0.25 then
+				V52._hudFpsT = nowH
+				setHudTxt(w.FPS.Frame, string.format("FPS: %d", Env.CurrentFPS or 0))
+			end
+			if w.Ping.Enabled and (nowH - (V52._hudPingT or 0)) >= 0.5 then
+				V52._hudPingT = nowH
+				setHudTxt(w.Ping.Frame, string.format("Ping: %d ms", Env.CurrentPingMs or 0))
+			end
+			if (w.Clock.Enabled or w.RAM.Enabled) and (nowH - (V52._hudSlowT or 0)) >= 1.0 then
+				V52._hudSlowT = nowH
+				if w.Clock.Enabled then setHudTxt(w.Clock.Frame, "Zeit: " .. os.date("%H:%M:%S")) end
+				if w.RAM.Enabled then setHudTxt(w.RAM.Frame, string.format("Lua: %.1f MB", gcinfo() / 1024)) end
+			end
 			if w.Coords.Enabled and Env.CachedRoot then
 				local p = Env.CachedRoot.Position
-				w.Coords.Frame.Text = string.format("Pos: %.0f, %.0f, %.0f", p.X, p.Y, p.Z)
+				setHudTxt(w.Coords.Frame, string.format("Pos: %.0f, %.0f, %.0f", p.X, p.Y, p.Z))
 			end
 			if w.Speed.Enabled and Env.CachedRoot then
-				w.Speed.Frame.Text = string.format("Speed: %.1f st/s", Env.CachedRoot.AssemblyLinearVelocity.Magnitude)
+				setHudTxt(w.Speed.Frame, string.format("Speed: %.1f st/s", Env.CachedRoot.AssemblyLinearVelocity.Magnitude))
 			end
 		end
 
 		dashAccum = dashAccum + dt
+		if os.clock() >= nextSnapshot then nextSnapshot=os.clock()+60 snapshotMemory() end
 		if dashAccum >= 1.0 then
 			dashAccum = 0
 			local fpsNow = Env.CurrentFPS or 60
@@ -22453,14 +23005,16 @@ __BUNDLE_MODULES["features/v52_suite"] = function(GP)
 
 			-- Bug 2 Fix: Auto-Potato hysteresis (5s < 35 FPS -> Potato; 15s > 50 FPS -> restore ManualPerfMode)
 			if V52.AutoPerfFPS then
-				if fpsNow < 35 then
+				local targetFps = math.clamp(tonumber(Env.AutoPerfTargetFPS) or 35, 15, 120)
+				local recoverFps = targetFps + 15
+				if fpsNow < targetFps then
 					V52.LowFpsSec += 1; V52.HighFpsSec = 0
 					if V52.LowFpsSec >= 5 and V52.PerfMode ~= "Potato" then
 						V52.AutoPotatoActive = true
 						applyPerfProfile("Potato", true)
 						if setPerfDropdown then pcall(setPerfDropdown, "Potato", true) end
 					end
-				elseif fpsNow > 50 then
+				elseif fpsNow > recoverFps then
 					V52.HighFpsSec += 1; V52.LowFpsSec = 0
 					if V52.AutoPotatoActive and V52.HighFpsSec >= 15 and V52.ManualPerfMode ~= "Potato" then
 						V52.AutoPotatoActive = false
@@ -22471,6 +23025,24 @@ __BUNDLE_MODULES["features/v52_suite"] = function(GP)
 					V52.LowFpsSec = 0; V52.HighFpsSec = 0
 				end
 			end
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 			if luaMB > V52.MemWarnMB and not memWarned then
 				memWarned = true
@@ -22497,7 +23069,7 @@ __BUNDLE_MODULES["features/v52_suite"] = function(GP)
 				smartLbl.Text = table.concat(notes, "\n")
 			end
 		end
-	end, 0.2))
+	end, 0.20, 0.04))
 
 	-- Activate Home as the initial start page!
 	if Env.Categories and #Env.Categories > 0 then
@@ -22507,6 +23079,7 @@ __BUNDLE_MODULES["features/v52_suite"] = function(GP)
 	end
 
 	Env.V52Cleanup = function()
+		if Env.CancelFPSBenchmark then Env.CancelFPSBenchmark() end
 		resetEnvToOriginal()
 		-- Bug 7 Fix: Nur in dieser Sitzung erstellte Lichteffekte zerstoeren; vorhandene wiederherstellen
 		if dof and dof.Parent then
@@ -24001,8 +24574,14 @@ local function MountListUI(GP)
             local memNow = math.floor((gcinfo() / 1024) * 100 + 0.5) / 100
             local memBase = (Env and Env.MemoryBaselineMB) or memNow
             local memDelta = math.floor((memNow - memBase) * 100 + 0.5) / 100
-            local mainUI = (UI and UI.gui and UI.gui.Parent) and #UI.gui:GetDescendants() or 0
-            local f2UI = (Refs.Gui and Refs.Gui.Parent) and #Refs.Gui:GetDescendants() or 0
+            local nowD = os.clock()
+            if not State._diagUiCacheAt or (nowD - State._diagUiCacheAt) >= 5.0 then
+                State._diagUiCacheAt = nowD
+                State._diagMainUI = (UI and UI.gui and UI.gui.Parent) and #UI.gui:GetDescendants() or 0
+                State._diagF2UI = (Refs.Gui and Refs.Gui.Parent) and #Refs.Gui:GetDescendants() or 0
+            end
+            local mainUI = State._diagMainUI or 0
+            local f2UI = State._diagF2UI or 0
             local errN = (Env and Env.Diagnostics) and #Env.Diagnostics or 0
             local conflicts = countKeybindConflicts()
 
