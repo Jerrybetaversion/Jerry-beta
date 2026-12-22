@@ -1,14 +1,14 @@
 -- F3 Quick menu | F4 Performance | Ctrl+F3 Resume | Studio tools for authorized projects
--- GamePro V57.1 | PC-Only All-in-One Executor Edition (Einzelne Lua-Datei)
+-- GamePro V57.6 | PC-Only All-in-One Executor Edition (Einzelne Lua-Datei)
 -- Alle 20 Module + lokale Server-Fallbacks + Executor-Dateispeicherung (writefile/readfile).
 -- Die Studio-Modellversion ist eine Alternative zu dieser Datei.
 -- Serverprofile und Testaktionen sind optional (Server-Datei bleibt aus Kompatibilitaetsgruenden bei GamePro_v45.server.lua).
 -- F2: Listen-Menue (GamePro List UI). Strg+L: Tastaturliste. Strg+K: Suche. M2/M3: rechte und mittlere Maustaste.
 -- Rechte Strg-Taste oder rechte Umschalt-Taste: Menue. Ende: Zuruecksetzen. Entf: Beenden.
 -- Optionale Dateifunktionen und Auto-Rejoin werden nur bei verfügbarer Schnittstelle angeboten.
--- Ausgabe: GamePro V57.1. Profilversion 7 liest auch die Versionen 2 bis 6 (automatische Migration aus GamePro_v45 nach GamePro/profiles).
--- Hinweis: Dieses Dev-Tool nutzt bewusst sichtbare GamePro*-Instanznamen in workspace, Lighting und PlayerGui.
---      Anti-Cheat-Evasion durch Verschleierung/Randomisierung wird bewusst nicht eingebaut.
+-- Ausgabe: GamePro V57.6. Profilversion 7 liest auch die Versionen 2 bis 6 (automatische Migration aus GamePro_v45 nach GamePro/profiles).
+-- Hinweis: Dieses Dev-Tool nutzt bewusst sichtbare GamePro*-Instanznamen in workspace, Lighting und PlayerGui und noch mehr
+--      Anti-Cheat-Evasion durch Verschleierung/Randomisierung wird bewusst noch nicht eingebaut aber wird noch kommen.
 -- Animationen benoetigen passende Rig-Typen und Asset-Berechtigungen.
 -- Animationen, Bewegungswerte und Teleports unterliegen den Regeln des Spiels.
 -- Kein LocalScript kann Serverrechte oder persistente Serverdaten erzeugen.
@@ -26,12 +26,12 @@ type DevLogEntry = {Time: string, Severity: string, Message: string}
 -- Run as a LocalScript in an experience you own or are authorized to test.
 
 -- ============================================================================
--- GamePro V57.1 | Zentrale Versionsverwaltung, Start und Laufzeit
+-- GamePro V57.6 | Zentrale Versionsverwaltung, Start und Laufzeit
 -- ============================================================================
 
 local Version = {
 	Major = 57,
-	Minor = 1,
+	Minor = 6,
 	Patch = 0,
 	Name = "GamePro",
 	Platform = "PC",
@@ -54,6 +54,7 @@ local Startup = {
 				Accent = Color3.fromRGB(105, 160, 255),
 				Background = Color3.fromRGB(8, 10, 17),
 				SoundId = "", -- optional: rbxassetid://<ID>; leer = stumm
+				VerifyChecksums = "warn", -- "warn" | "reject" | "off"
 }
 
 if not game:IsLoaded() then
@@ -168,35 +169,175 @@ do
 	Exec.WriteCount = 0
 	Exec.FailedWriteCount = 0
 	Exec.LastWriteErrorTime = "—"
-	Exec.WriteLimitPerSecond=24
- Exec.WriteTimes={}
- function Exec.SaveFile(path, content)
+	Exec.WriteLimitPerSecond = 24
+	Exec.ChecksumMaxBytes = 262144
+	Exec.WriteTimes = {}
+	local function isProfileJsonPath(path)
+		return type(path) == "string"
+			and path:sub(1, #Exec.ProfilesFolder + 1) == Exec.ProfilesFolder .. "/"
+			and path:sub(-5) == ".json"
+	end
+
+	Exec.VerifyChecksumsMode = Startup.VerifyChecksums or "warn"
+	Exec.LastChecksumMismatch = nil
+
+	local function deleteIfExists(p)
+		if type(Exec.isfile) == "function" then
+			local okEx, exists = pcall(Exec.isfile, p)
+			if not okEx or not exists then return false end
+		end
+		local okCall, succeeded = pcall(Exec.SafeDelFile, p)
+		return okCall and succeeded == true
+	end
+
+	function Exec.GetChecksumMode()
+		local m = Exec.VerifyChecksumsMode
+		if m == false or m == "off" then return "off" end
+		if m == "reject" then return "reject" end
+		return "warn"
+	end
+
+	function Exec.ClearProfileChecksums()
+		if not Exec.HasFS or type(Exec.listfiles) ~= "function" then return 0 end
+		local okL, files = pcall(Exec.listfiles, Exec.ProfilesFolder)
+		if not okL or type(files) ~= "table" then return 0 end
+		local removed = 0
+		for _, p in ipairs(files) do
+			local norm = tostring(p):gsub("\\", "/")
+			if norm:sub(-7) == ".sha256" then
+				if deleteIfExists(norm) then removed += 1 end
+			end
+		end
+		return removed
+	end
+
+	function Exec.SetChecksumMode(mode, persist)
+		local normalized = (mode == false or mode == "off") and "off" or (mode == "reject" and "reject" or "warn")
+		Exec.VerifyChecksumsMode = normalized
+		if normalized == "off" then
+			Exec.ClearProfileChecksums()
+		end
+		local persistOk = true
+		if persist ~= false and Exec.HasFS and not Exec.TestIsolationActive then
+			persistOk = false
+			local okE, payload = pcall(function()
+				return Svc.Http:JSONEncode({ VerifyChecksums = normalized, Version = Version.SemVer })
+			end)
+			if okE and type(payload) == "string" then
+				local okSave, saved = pcall(Exec.SaveFile, Exec.SettingsFile, payload, { skipRateLimit = true })
+				persistOk = okSave and saved == true
+			end
+		end
+		return normalized, persistOk
+	end
+
+	-- Load persisted VerifyChecksums mode from settings.json if available
+	if Exec.HasFS and type(Exec.readfile) == "function" then
+		pcall(function()
+			if type(Exec.isfile) == "function" and not Exec.isfile(Exec.SettingsFile) then return end
+			local raw = Exec.readfile(Exec.SettingsFile)
+			if type(raw) == "string" and #raw > 0 then
+				local decoded = Svc.Http:JSONDecode(raw)
+				if type(decoded) == "table" and decoded.VerifyChecksums ~= nil then
+					Exec.VerifyChecksumsMode = decoded.VerifyChecksums
+				end
+			end
+		end)
+	end
+
+	function Exec.SaveFile(path, content, opts)
 		-- Bug 37 Fix: Waehrend laufender Selbsttests niemals ins echte Dateisystem schreiben!
 		if Exec.TestIsolationActive then
 			Exec.BlockedLiveWriteCount = (Exec.BlockedLiveWriteCount or 0) + 1
 			return false, "blocked_during_tests"
 		end
-		if not Exec.HasFS or type(content) ~= "string" then return false end
-		local times,now=Exec.WriteTimes,os.clock()
-  while times[1] and now-times[1]>=1 do table.remove(times,1) end
-  if #times+((type(path)=="string" and path:sub(1,#Exec.ProfilesFolder+1)==Exec.ProfilesFolder.."/" and path:sub(-5)==".json") and 1 or 0)>=Exec.WriteLimitPerSecond then return false,"write_rate_limit" end
-  table.insert(times,now)
-  Exec.EnsureFolder()
-  local ok, res = pcall(Exec.writefile, path, content)
+		if not Exec.HasFS or type(content) ~= "string" then return false, "invalid_args" end
+		local skipRateLimit = type(opts) == "table" and opts.skipRateLimit == true
+		local isProfile = isProfileJsonPath(path)
+		local maxBytes = Exec.ChecksumMaxBytes or 262144
+		local checksumEnabled = Exec.GetChecksumMode() ~= "off" and Exec.ProfileDigest ~= nil
+		local willWriteChecksum = isProfile and checksumEnabled and #content <= maxBytes
+		if not skipRateLimit then
+			local times, now = Exec.WriteTimes, os.clock()
+			while times[1] and now - times[1] >= 1 do table.remove(times, 1) end
+			local cost = willWriteChecksum and 2 or 1
+			if (#times + cost) > Exec.WriteLimitPerSecond then
+				return false, "write_rate_limit"
+			end
+			for _ = 1, cost do table.insert(times, now) end
+		end
+		Exec.EnsureFolder()
+		local ok, res = pcall(Exec.writefile, path, content)
 		-- Bug 1 Fix: treat explicit `false` return as failure while allowing `nil` or `true`
 		local succeeded = ok and (res ~= false)
 		if succeeded then
 			Exec.WriteCount = (Exec.WriteCount or 0) + 1
-   if Exec.ProfileDigest and type(path)=="string" and path:sub(1,#Exec.ProfilesFolder+1)==Exec.ProfilesFolder.."/" and path:sub(-5)==".json" then
-    local hash=Exec.ProfileDigest(content)
-    local done=Exec.SaveFile(path..".sha256",hash)
-    if not done then warn("GamePro: checksum write failed") end
-   end
+			if isProfile and checksumEnabled then
+				local shaPath = path .. ".sha256"
+				if #content > maxBytes then
+					local removed = deleteIfExists(shaPath)
+					warn("GamePro: checksum skipped (file > 256 KB" .. (removed and ", stale checksum removed)" or ")"))
+				else
+					local hashOk, hash = pcall(Exec.ProfileDigest, content)
+					if hashOk and type(hash) == "string" then
+						local done = Exec.SaveFile(shaPath, hash, { skipRateLimit = true })
+						if not done then
+							local removed = deleteIfExists(shaPath)
+							warn("GamePro: checksum write failed (" .. (removed and "stale checksum removed)" or "checksum absent)"))
+						end
+					else
+						local removed = deleteIfExists(shaPath)
+						warn("GamePro: checksum computation failed (" .. (removed and "stale checksum removed)" or "checksum absent)"))
+					end
+				end
+			end
 		else
 			Exec.FailedWriteCount = (Exec.FailedWriteCount or 0) + 1
 			Exec.LastWriteErrorTime = os.date("%H:%M:%S")
 		end
 		return succeeded
+	end
+
+	function Exec.RecomputeProfileChecksums(onDone)
+		if Exec.GetChecksumMode() == "off" then
+			if type(onDone) == "function" then onDone(0, 0, "checksum_off") end
+			return 0, 0, "checksum_off"
+		end
+		if not Exec.HasFS or type(Exec.listfiles) ~= "function" or not Exec.ProfileDigest then
+			if type(onDone) == "function" then onDone(0, 0, "unavailable") end
+			return 0, 0, "unavailable"
+		end
+		local okL, files = pcall(Exec.listfiles, Exec.ProfilesFolder)
+		if not okL or type(files) ~= "table" then
+			if type(onDone) == "function" then onDone(0, 0, "list_failed") end
+			return 0, 0, "list_failed"
+		end
+		local maxBytes = Exec.ChecksumMaxBytes or 262144
+		local function runWork(yieldBetween)
+			local updated, failed = 0, 0
+			for idx, p in ipairs(files) do
+				local norm = tostring(p):gsub("\\", "/")
+				if norm:sub(-5) == ".json" then
+					local okR, data = pcall(Exec.readfile, norm)
+					if okR and type(data) == "string" and #data > 0 and #data <= maxBytes then
+						local okH, hash = pcall(Exec.ProfileDigest, data)
+						if okH and type(hash) == "string" and Exec.SaveFile(norm .. ".sha256", hash, { skipRateLimit = true }) then
+							updated += 1
+						else
+							failed += 1
+						end
+					end
+					if yieldBetween and (idx % 3 == 0) then task.wait() end
+				end
+			end
+			if type(onDone) == "function" then pcall(onDone, updated, failed, "ok") end
+			return updated, failed, "ok"
+		end
+		if type(onDone) == "function" then
+			task.spawn(runWork, true)
+			return nil, nil, "async"
+		end
+		return runWork(false)
 	end
 
 	function Exec.SafeDelFile(path)
@@ -281,7 +422,7 @@ do
   local fs=fsOverride or Exec
   local start=os.clock()
   while writingLogs[fs] do
-   if writingLogs[fs]==coroutine.running() or os.clock()-start>3 then return false,"log_busy" end
+   if writingLogs[fs]==coroutine.running() or os.clock()-start>0.5 then return false,"log_busy" end
    task.wait()
   end
   writingLogs[fs]=coroutine.running() or true
@@ -340,6 +481,35 @@ do
   return not failedWrite, flushed
 	end
 
+	function Exec.VerifyProfile(path, content, fsOverride)
+		local mode = Exec.GetChecksumMode()
+		if mode == "off" then return true, "CHECKSUM_OFF" end
+		local fs = fsOverride or Exec
+		if not Exec.ProfileDigest or type(path) ~= "string" or type(content) ~= "string" then return true end
+		local maxBytes = Exec.ChecksumMaxBytes or 262144
+		if #content > maxBytes then
+			warn("GamePro: checksum verification skipped (file > 256 KB)")
+			return true
+		end
+		local expected, st = fs.LoadFile(path .. ".sha256")
+		if st ~= "OK" or type(expected) ~= "string" then return true end
+		expected = expected:gsub("%s+", "")
+		if #expected ~= 64 then return true end
+		local ok, actual = pcall(Exec.ProfileDigest, content)
+		if not ok or type(actual) ~= "string" then
+			warn("GamePro: checksum verification failed to compute")
+			return true
+		end
+		if actual ~= expected then
+			if mode == "reject" then
+				return false, "CHECKSUM_MISMATCH"
+			end
+			warn("GamePro: checksum mismatch for " .. tostring(path) .. " (loaded anyway - mode=warn)")
+			return true, "CHECKSUM_WARNED"
+		end
+		return true, "OK"
+	end
+
 	function Exec.LoadFile(path)
 		if not Exec.HasFS then return nil, "NO_FILESYSTEM" end
 		if type(Exec.isfile) == "function" then
@@ -351,6 +521,17 @@ do
 		if not ok then return nil, "READ_FAILED" end
 		if type(data) ~= "string" then return nil, "READ_FAILED" end
 		if #data == 0 then return nil, "EMPTY_FILE" end
+		if isProfileJsonPath(path) then
+			local valid, errCode = Exec.VerifyProfile(path, data, Exec)
+			if not valid then
+				Exec.LastChecksumMismatch = path
+				warn("GamePro: profile checksum mismatch for " .. tostring(path))
+				return nil, errCode or "CHECKSUM_MISMATCH"
+			end
+			if errCode == "CHECKSUM_WARNED" then
+				return data, "CHECKSUM_WARNED"
+			end
+		end
 		return data, "OK"
 	end
 
@@ -384,7 +565,8 @@ do
 		if not okCall then return false, "write_exception" end
 		if not written then return false, writeReason or "write_failed" end
 		local okRead, readBack, status = pcall(fs.LoadFile, path)
-		if not okRead or status ~= "OK" then return false, "readback_failed" end
+		if not okRead then return false, "readback_failed" end
+		if status ~= "OK" then return false, status or "readback_failed" end
 		if readBack ~= data then return false, "content_mismatch" end
 		return true, "ok"
 	end
@@ -563,7 +745,7 @@ local Env = {
 	Session = {start=os.clock(), frames=0, minimum=math.huge, respawns=0, jumps=0, alerts=0},
 	Diagnostics = {}, ToastCards = {},
 	ProfilerStats = {}, DevLogs = {}, ErrorToastLast = {},
-	ErrorToastsEnabled = true, DoNotDisturb = false, AutoSaveOnPanic = true, ShowStatusBadges = true,
+	ErrorToastsEnabled = true, DoNotDisturb = false, AutoSaveEnabled = false, AutoSaveOnCrash = true, AutoSaveInterval = 60, AutoSaveOnPanic = true, ShowStatusBadges = true,
 	PrunedConnectionsTotal = 0, LastPrunedCount = 0, ErrorSpamWindow = {}, ErrorSpamLastKey = {}, AutoPanicEnabled = true, AutoPanicTriggered = false,
 	SliderUndoStack = {}, SearchHistory = {}, ActiveTagFilter = "ALL", FontSizeScale = 1.0,
 	SliderRedoStack = {}, PresetWidgets = {}, LowPower = false,
@@ -988,8 +1170,43 @@ local Runtime = {}
 -- SHA-256 integrity check for local configuration data.
 do
  local K={0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0xfc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x6ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2}
+ local bit = bit32
+ if not bit then
+  local function band2(a, b)
+   local res, p = 0, 1
+   a, b = a % 4294967296, b % 4294967296
+   for _ = 1, 32 do
+    local ra, rb = a % 2, b % 2
+    if ra == 1 and rb == 1 then res += p end
+    a, b = (a - ra) / 2, (b - rb) / 2
+    p *= 2
+   end
+   return res
+  end
+  local function bxor2(a, b)
+   local res, p = 0, 1
+   a, b = a % 4294967296, b % 4294967296
+   for _ = 1, 32 do
+    local ra, rb = a % 2, b % 2
+    if ra ~= rb then res += p end
+    a, b = (a - ra) / 2, (b - rb) / 2
+    p *= 2
+   end
+   return res
+  end
+  local function rshift(a, n) return math.floor((a % 4294967296) / (2 ^ n)) end
+  local function lshift(a, n) return ((a % 4294967296) * (2 ^ n)) % 4294967296 end
+  bit = {
+   band = band2,
+   bxor = function(a, b, c) local r = bxor2(a, b) return c ~= nil and bxor2(r, c) or r end,
+   bnot = function(a) return 4294967295 - (a % 4294967296) end,
+   rshift = rshift,
+   rrotate = function(a, n) return (rshift(a, n) + lshift(a, 32 - n)) % 4294967296 end,
+  }
+ end
  function Runtime.SHA256(data)
-  local band,bxor,bnot,ror,shr=bit32.band,bit32.bxor,bit32.bnot,bit32.rrotate,bit32.rshift
+  if type(data) ~= "string" then error("SHA256 expects string, got " .. type(data), 2) end
+  local band,bxor,bnot,ror,shr=bit.band,bit.bxor,bit.bnot,bit.rrotate,bit.rshift
   local h={0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19}
   local size=#data
   local function word(n) return string.char(shr(n,24),band(shr(n,16),255),band(shr(n,8),255),band(n,255)) end
@@ -1005,13 +1222,14 @@ do
     local x,y=w[i-15],w[i-2]
     w[i]=(w[i-16]+bxor(ror(x,7),ror(x,18),shr(x,3))+w[i-7]+bxor(ror(y,17),ror(y,19),shr(y,10)))%4294967296
    end
-   local a,b,c,d,e,f,g,z=unpack(h)
+   local a,b,c,d,e,f,g,z=h[1],h[2],h[3],h[4],h[5],h[6],h[7],h[8]
    for i=1,64 do
     local p=z+bxor(ror(e,6),ror(e,11),ror(e,25))+bxor(band(e,f),band(bnot(e),g))+K[i]+w[i]
     local q=bxor(ror(a,2),ror(a,13),ror(a,22))+bxor(band(a,b),band(a,c),band(b,c))
     a,b,c,d,e,f,g,z=(p+q)%4294967296,a,b,c,(d+p)%4294967296,e,f,g
    end
-   for i,v in ipairs({a,b,c,d,e,f,g,z}) do h[i]=(h[i]+v)%4294967296 end
+   h[1]=(h[1]+a)%4294967296 h[2]=(h[2]+b)%4294967296 h[3]=(h[3]+c)%4294967296 h[4]=(h[4]+d)%4294967296
+   h[5]=(h[5]+e)%4294967296 h[6]=(h[6]+f)%4294967296 h[7]=(h[7]+g)%4294967296 h[8]=(h[8]+z)%4294967296
   end
   for i=1,8 do h[i]=string.format("%08x",h[i]) end
   return table.concat(h)
@@ -1333,12 +1551,15 @@ local function applyChange(widget,value,opts)
  if opts.BeforeValue~=nil then beforeVal=opts.BeforeValue
  elseif widget.Get then
   local got,cur=pcall(widget.Get)
-  if not got then return false end
+  if not got then return false, "get_failed" end
   if cur~=nil then beforeVal=cur end
  end
  if not opts.SkipValidation and widget.ConfigKey then
   local map=widget.Kind=="slider" and Env.AllSlidersMap or widget.Kind=="toggle" and Env.AllTogglesMap or widget.Kind=="dropdown" and Env.AllDropdownsMap or widget.Kind=="color" and Env.AllColorsMap
-  if map and map[widget.ConfigKey]==widget and widget.Kind~="keybind" and not Runtime.ValidateWidgetValue(map,widget,value) then return false end
+  if map and map[widget.ConfigKey]==widget and widget.Kind~="keybind" then
+   local valid, why = Runtime.ValidateWidgetValue(map,widget,value)
+   if not valid then return false, why or "validation_failed" end
+  end
  end
  Env._suppressedWidgets[widget]=true
  local ok,result=pcall(widget.Set,value)
@@ -1352,12 +1573,12 @@ local function applyChange(widget,value,opts)
 				pcall(Env.Notify, "GamePro", name .. ": Aenderung fehlgeschlagen.", "Warn")
 			end
 		end
-		return false
+		return false, reason
 	end
 	local afterVal = value
 	if widget.Get then
 		local okA, curA = pcall(widget.Get)
-		if not okA then return false end
+		if not okA then return false, "post_get_failed" end
   afterVal=curA
   if not opts.SkipVerification and not widget.SessionAction and widget.Kind~="keybind" then
    local expected=value
@@ -1365,7 +1586,12 @@ local function applyChange(widget,value,opts)
     expected=math.clamp(Runtime.Round(value,widget.Decimals or 0),widget.Min,widget.Max)
    end
    if afterVal~=expected and not (Runtime.Finite(expected) and Runtime.Finite(afterVal) and math.abs(expected-afterVal)<1e-6) then
-    return false
+    if beforeVal ~= missing then
+     Env._suppressedWidgets[widget] = true
+     pcall(widget.Set, beforeVal)
+     Env._suppressedWidgets[widget] = nil
+    end
+    return false, "verification_failed"
    end
   end
 	end
@@ -1377,25 +1603,25 @@ local function applyChange(widget,value,opts)
 				Env.RecordRecentFeature(widget.ConfigKey or widget.Label, widget.Label)
 			end
 		end
-		if opts.RecordUndo and beforeVal ~= missing then
+		if opts.RecordUndo and not opts.History and beforeVal ~= missing then
 			Env.RecordWidgetUndo(widget, beforeVal)
 		end
 		Env.NotifyWidgetChanged(widget, true)
 	end
-	return true
+	return true, "ok"
 end
 
 -- Keiner der Setter ruft einen UI-Callback erneut auf. Die Anzeige folgt dem Modell.
 function Env.ApplyWidgetChange(widget,value,opts)
- if not widget or type(widget.Set)~="function" then return false end
+ if not widget or type(widget.Set)~="function" then return false, "invalid_widget" end
  local locks=Env.Modules571.UI.locks
- if locks[widget] then return false,"busy" end
+ if locks[widget] then return false, "busy" end
  locks[widget]=true
- local ok,res=pcall(applyChange,widget,value,type(opts)=="table" and opts or {})
+ local ok,res,reason=pcall(applyChange,widget,value,type(opts)=="table" and opts or {})
  Env._suppressedWidgets[widget]=nil
  locks[widget]=nil
- if not ok then Runtime.Log("WARN",tostring(res)) return false end
- return res
+ if not ok then Runtime.Log("WARN",tostring(res)) return false, tostring(res) end
+ return res, reason
 end
 function Env.SetChecked(widget, value)
 	return Env.ApplyWidgetChange(widget, value, {Silent = true})
@@ -1472,8 +1698,8 @@ function Env.SetMovement(key: string, value: any): boolean
 		local origH = (Env.OriginalHumanoid and Runtime.Finite(Env.OriginalHumanoid.JumpHeight)) and Env.OriginalHumanoid.JumpHeight or 7.2
 		local origUsesPower = (Env.OriginalHumanoid and Env.OriginalHumanoid.UseJumpPower == true) or false
 		value = math.clamp(value, 1, State.SafeMode and 12 or 40)
-		-- Explicit height selects height mode, even at the original height.
-  local touched = origUsesPower or value~=origH
+		-- Switch to height mode only when explicitly changed away from original height.
+		local touched = math.abs(value - origH) >= 0.05
 		Env.HeightOverride = touched and value or nil
 		if not Env.JumpPowerTouched then State.JumpPower = Env.GetDefaultJumpPower() end
 		State.JumpHeight = Env.HeightOverride or origH
@@ -1506,7 +1732,7 @@ end
 -- Note: FlingActive is a State-only flag with no UI toggle; if a toggle is added later, tagging {Risky = true} wires it automatically.
 Env.SafeModeRiskyKeys = {
 	Fly = true, Noclip = true, Spinbot = true, FlingActive = true,
-	HitboxExpander = true, SilentMagicBullet = true, KillAura = true,
+	HitboxExpander = true, KillAura = true,
 	VehicleFly = true, InstantRespawn = true, AntiCooldown = true,
 }
 
@@ -1514,6 +1740,7 @@ function Env.SignalSafeMode()
  for _,w in pairs(Env.AllTogglesMap) do
   if w.Label=="Safe Mode" and w.Set and w.Get then Env.NotifyWidgetChanged(w) return end
  end
+ Env.NotifyWidgetChanged({Label="Safe Mode", ConfigKey="SafeMode", Kind="safemode"}, true)
 end
 Env.EnforceSafeMode = function(enabled)
 	State.SafeMode = enabled == true
@@ -1593,18 +1820,22 @@ function Env.EndHold(code)
 	if not w then return end
 	Env.Held[code]=nil
 	w.Held=false
-	local ok,on=pcall(w.Get) if ok and on then Env.SetChecked(w,false) end
+	local ok,on=pcall(w.Get)
+	if not ok then Runtime.Log("WARN", "EndHold getter failed for " .. tostring(w.Label or "widget")) end
+	if not ok or on then Env.SetChecked(w,false) end
 end
 function Env.EndHolds()
 	for code in pairs(Env.Held) do Env.EndHold(code) end
 end
 function Env.PressBinding(w)
 	local code=w.Key
+	local okGet, cur = pcall(w.Get)
+	if not okGet then return false, "get_failed" end
 	if w.BindMode~="Hold" then
 		Env.UserProfileTouched=true
-		return Env.ApplyWidgetChange(w,not w.Get())
+		return Env.ApplyWidgetChange(w,not cur)
 	end
-	if not code or Env.Held[code] or w.Get() then return true end
+	if not code or Env.Held[code] or cur then return true end
 	Env.Held[code]=w
 	w.Held=true
 	local ok=Env.SetChecked(w,true)
@@ -1613,9 +1844,9 @@ function Env.PressBinding(w)
 	return ok
 end
 function Env.DisarmAllFeatures()
- if Env.Disarming then return 0,0 end
+ if Env.Disarming then return 0,0,0 end
  Env.Disarming=true
- local count,failed=0,0
+ local count,failed,skipped=0,0,0
  local ok,err=pcall(function()
   if Env.Studio57 and Env.Studio57.reset then pcall(Env.Studio57.reset) end
   for _,k in ipairs({"EndHolds","StopRoute","ExitBookmark","StopUtility","ClearGuides","ResetWeather"}) do
@@ -1624,7 +1855,7 @@ function Env.DisarmAllFeatures()
   for _,w in pairs(Env.AllTogglesMap) do
    if w.Default~=true and not w.KeepOnDisarm and w.Get then
     local got,active=pcall(w.Get)
-    if not got then failed+=1
+    if not got then skipped+=1
     elseif active then
      if Env.SetChecked(w,false) then count+=1 else failed+=1 end
     end
@@ -1642,11 +1873,12 @@ function Env.DisarmAllFeatures()
 	Env.Disarming = false
 	if not ok then failed += 1 end
 	if not Env.Testing then
-		local msg = string.format("%d ausgeschaltet, %d Fehler.", count, failed)
+		local skipSuffix = skipped > 0 and string.format(", %d uebersprungen", skipped) or ""
+		local msg = string.format("%d ausgeschaltet, %d Fehler%s.", count, failed, skipSuffix)
 		Runtime.Log(failed > 0 and "WARN" or "INFO", "Disarm " .. msg .. (ok and "" or tostring(err)))
 		if Env.Notify then Env.Notify("Disarm [End/F12]", msg, failed > 0 and "Warn" or "Info") end
 	end
-	return count, failed
+	return count, failed, skipped
 end
 end
 Runtime.InstallMovement(Env, State)
@@ -1828,7 +2060,8 @@ function Runtime.Safe(label,fn,...)
  -- Native markers are opt-in and limited to explicitly synchronous callbacks.
  local useProfile=profOn and Env.Modules571.Runtime.nativeMarkers and key:sub(1,5)=="Sync:" and pcall(debug.profilebegin,"GamePro:"..key)
  local t0 = profOn and os.clock() or 0
-	local ok,result=xpcall(fn,Runtime.Traceback,...)
+	local packed=table.pack(xpcall(fn,Runtime.Traceback,...))
+	local ok,result=packed[1],packed[2]
 	if useProfile then pcall(debug.profileend) end
 	if profOn then
 		local nowC = os.clock()
@@ -1868,7 +2101,7 @@ function Runtime.Safe(label,fn,...)
 
 	if not ok then
 		local errStr = tostring(result)
-  if Env.Studio57 and not Env.Testing then
+  if type(Env.Studio57) == "table" and not Env.Testing then
    local trace=Env.Studio57.tracebacks or {}
    Env.Studio57.tracebacks=trace
    if #trace>=12 then table.remove(trace,1) end
@@ -1903,7 +2136,7 @@ function Runtime.Safe(label,fn,...)
 			end
 		end
 	end
-	return ok,result
+	return table.unpack(packed,1,packed.n)
 end
 function Runtime.FlushUI(dt)
 	if not Env.SyncUI or Env.UIRetryAt and os.clock()<Env.UIRetryAt then return false end
@@ -2061,7 +2294,7 @@ do
 		job.started=os.clock()
   local ok,msg=Runtime.Safe(job.name, job.callback, elapsed)
   job.busy=false
-  if Env.Studio57 and Env.Studio57.result then Env.Studio57.result(job,ok,msg) end
+  if type(Env.Studio57) == "table" and type(Env.Studio57.result) == "function" then Env.Studio57.result(job,ok,msg) end
 	end
 	function Env.OnHeartbeat(name, callback, lowPeriod, minPeriod)
 		local job = {
@@ -2167,11 +2400,11 @@ end))
 -- One pointer dispatcher for sliders, color controls and draggable panels.
 -- The active touch is tracked by identity; unrelated touches are ignored.
 local DragController = {Active = nil}
-function DragController.Start(input, onMove)
+function DragController.Start(input, onMove, onEnd)
 	if not State.Running or not input or type(onMove)~="function" or DragController.Active then return false end
 	local kind = input.UserInputType
 	if kind ~= Enum.UserInputType.MouseButton1 and kind ~= Enum.UserInputType.Touch then return false end
-	DragController.Active = {Input = input, Kind = kind, OnMove = onMove}
+	DragController.Active = {Input = input, Kind = kind, OnMove = onMove, OnEnd = type(onEnd)=="function" and onEnd or nil}
 	Env.UserProfileTouched = true
 	local ok=Runtime.Safe("Drag start",onMove,input)
 	if not ok then DragController.Active=nil return false end
@@ -2216,9 +2449,14 @@ TrackConn(Svc.UIS.InputEnded:Connect(function(input)
 	if active and ((active.Kind == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseButton1)
 		or (active.Kind == Enum.UserInputType.Touch and input == active.Input)) then
 		DragController.Active = nil
+		if active.OnEnd then pcall(active.OnEnd) end
 	end
 end))
-function DragController.Cancel() DragController.Active=nil end
+function DragController.Cancel()
+	local active = DragController.Active
+	DragController.Active = nil
+	if active and active.OnEnd then pcall(active.OnEnd) end
+end
 TrackConn(Svc.UIS.WindowFocusReleased:Connect(DragController.Cancel))
 TrackConn(Svc.UIS.WindowFocusReleased:Connect(Env.EndHolds))
 TrackConn(Svc.UIS.TextBoxFocused:Connect(Env.EndHolds))
@@ -2843,7 +3081,7 @@ local function CleanupAll()
 	if Env.ExitBookmark then pcall(Env.ExitBookmark) end
 	if Env.ClearGuides then pcall(Env.ClearGuides) end
 	if Env.ResetWeather then pcall(Env.ResetWeather) end
-	if Env.AutoSaveOnPanic and Env.ExportProfile then
+	if (Env.AutoSaveOnCrash or Env.AutoSaveOnPanic) and Env.ExportProfile then
 		local okSnap, snap = pcall(Env.ExportProfile)
 		if okSnap and type(snap) == "string" then
 			Env.LastPanicSnapshot = snap
@@ -2870,7 +3108,7 @@ local function CleanupAll()
 		{"Tweens",function() local seen={} for _,properties in pairs(Env.ActiveTweens) do for _,tw in pairs(properties) do if not seen[tw] then seen[tw]=true tw:Cancel() end end end table.clear(Env.ActiveTweens) end},
 		{"Extensions",function()
 			if Env.FlushESPSession then Runtime.Safe("Flush ESP session",Env.FlushESPSession) end
-			for _,key in ipairs({"PlayerToolsCleanup","OnlineToolsCleanup","BuilderCleanup","V25Cleanup","ExtraCleanup","DevSuiteCleanup","V32Cleanup","V38Cleanup","V39Cleanup","V40Cleanup","V41Cleanup","V42Cleanup","V52Cleanup"}) do
+			for _,key in ipairs({"PlayerToolsCleanup","OnlineToolsCleanup","BuilderCleanup","V25Cleanup","ExtraCleanup","DevSuiteCleanup","V32Cleanup","V38Cleanup","V39Cleanup","V40Cleanup","V41Cleanup","V42Cleanup","V52Cleanup","V572Cleanup"}) do
 				local callback=Env[key] if callback then Runtime.Safe(key,callback) Env[key]=nil end
 			end
 		end},
@@ -3118,7 +3356,7 @@ __BUNDLE_MODULES["ui/setup"] = function(GP)
 		local guiParent = (GP.Exec and GP.Exec.GetGuiParent(playerGui)) or playerGui
 		local cleanContainers = (guiParent ~= playerGui) and {guiParent, playerGui} or {guiParent}
 		for _, container in ipairs(cleanContainers) do
-			for _, oldName in ipairs({"TestGameProV14", "GameProSuiteV16", "GameProSuiteV17", "GameProSuiteV17_1", "GameProSuiteV18", "GameProSuiteV19", "GameProSuiteV20", "GameProSuiteV37_1", "GameProSuiteV37_2", "GameProSuiteV38_0", "GameProSuiteV38_1", "GameProSuiteV38_2", "GameProSuiteV38_3", "GameProSuiteV38_4", "GameProSuiteV38_5", "GameProSuiteV38_6", "GameProSuiteV39_0", "GameProSuiteV39_1", "GameProSuiteV39_2", "GameProSuiteV40_0", "GameProSuiteV40_1", "GameProSuiteV41_0", "GameProSuiteV42_0", "GameProSuiteV42_1", "GameProSuiteV42_2", "GameProSuiteV42_3", "GameProSuiteV42_4", "GameProSuiteV42_5", "GameProSuiteV42_6", "GameProSuiteV42_7", "GameProSuiteV43_0", "GameProSuiteV43_1", "GameProSuiteV43_2", "GameProSuiteV43_3", "GameProSuiteV43_4", "GameProSuiteV43_5", "GameProSuiteV44_0", "GameProSuiteV45_0", "GameProSuiteV46_0", "GameProSuiteV46_8", "GameProSuiteV47_0", "GameProSuiteV53_0", "GameProSuiteV54_0", "GameProSuiteV54_1", "GameProSuiteV54_2", "GameProSuiteV54_3", "GameProSuiteV54_4", "GameProSuiteV54_5", "GameProSuiteV54_6", "GameProSuiteV55_0", "GameProSuiteV56_0", "GameProSuiteV56_1", "GameProSuiteV57_0", Version.GuiName}) do
+			for _, oldName in ipairs({"TestGameProV14", "GameProSuiteV16", "GameProSuiteV17", "GameProSuiteV17_1", "GameProSuiteV18", "GameProSuiteV19", "GameProSuiteV20", "GameProSuiteV37_1", "GameProSuiteV37_2", "GameProSuiteV38_0", "GameProSuiteV38_1", "GameProSuiteV38_2", "GameProSuiteV38_3", "GameProSuiteV38_4", "GameProSuiteV38_5", "GameProSuiteV38_6", "GameProSuiteV39_0", "GameProSuiteV39_1", "GameProSuiteV39_2", "GameProSuiteV40_0", "GameProSuiteV40_1", "GameProSuiteV41_0", "GameProSuiteV42_0", "GameProSuiteV42_1", "GameProSuiteV42_2", "GameProSuiteV42_3", "GameProSuiteV42_4", "GameProSuiteV42_5", "GameProSuiteV42_6", "GameProSuiteV42_7", "GameProSuiteV43_0", "GameProSuiteV43_1", "GameProSuiteV43_2", "GameProSuiteV43_3", "GameProSuiteV43_4", "GameProSuiteV43_5", "GameProSuiteV44_0", "GameProSuiteV45_0", "GameProSuiteV46_0", "GameProSuiteV46_8", "GameProSuiteV47_0", "GameProSuiteV53_0", "GameProSuiteV54_0", "GameProSuiteV54_1", "GameProSuiteV54_2", "GameProSuiteV54_3", "GameProSuiteV54_4", "GameProSuiteV54_5", "GameProSuiteV54_6", "GameProSuiteV55_0", "GameProSuiteV56_0", "GameProSuiteV56_1", "GameProSuiteV57_0", "GameProSuiteV57_1", "GameProSuiteV57_2", "GameProSuiteV57_3", "GameProSuiteV57_4", "GameProSuiteV57_5", Version.GuiName}) do
 				local oldGui = container:FindFirstChild(oldName)
 				if oldGui then
 					local shutdown = oldGui:FindFirstChild("GameProShutdown")
@@ -4477,18 +4715,13 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP)
 		track.InputBegan:Connect(function(i)
 			if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
 				local beforeVal = curVal
-				if DragController.Start(i, update) then
+				if DragController.Start(i, update, function()
+					if curVal ~= beforeVal then
+						remember(beforeVal)
+						if sliderObj and Env.RecordRecentFeature then Env.RecordRecentFeature(sliderObj.ConfigKey or labelText, labelText) end
+					end
+				end) then
 					playUISound()
-					local endConn
-					endConn = Svc.UIS.InputEnded:Connect(function(ei)
-						if ei.UserInputType == Enum.UserInputType.MouseButton1 or ei.UserInputType == Enum.UserInputType.Touch then
-							if endConn then endConn:Disconnect(); endConn = nil end
-							if curVal ~= beforeVal then
-								remember(beforeVal)
-								if sliderObj and Env.RecordRecentFeature then Env.RecordRecentFeature(sliderObj.ConfigKey or labelText, labelText) end
-							end
-						end
-					end)
 				end
 			end
 		end)
@@ -5353,16 +5586,33 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP)
 			requestedScale = v
 			refreshScale()
 		end, 1)
+		local function applyFontScaleTo(d, scale)
+			if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
+				if not Env.BaseTextSizes[d] then Env.BaseTextSizes[d] = d.TextSize end
+				d.TextSize = math.max(8, math.floor(Env.BaseTextSizes[d] * scale + 0.5))
+			end
+		end
 		CreateSlider(UI.setContent, "Font Size Scale", 0.8, 1.3, 1.0, "x", function(v)
 			Env.FontSizeScale = v
 			for _, d in ipairs(UI.gui:GetDescendants()) do
-				if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
-					if not Env.BaseTextSizes[d] then Env.BaseTextSizes[d] = d.TextSize end
-					d.TextSize = math.max(8, math.floor(Env.BaseTextSizes[d] * v + 0.5))
-				end
+				applyFontScaleTo(d, v)
 			end
 		end, 2)
+		TrackConn(UI.gui.DescendantAdded:Connect(function(d)
+			if math.abs((Env.FontSizeScale or 1.0) - 1.0) > 0.005 then
+				task.defer(function()
+					if State.Running and d.Parent then applyFontScaleTo(d, Env.FontSizeScale or 1.0) end
+				end)
+			end
+		end))
 		CreateToggle(UI.setContent, "Do-Not-Disturb (Quiet Toasts)", false, function(s) Env.DoNotDisturb = s end, {Gear = false})
+		CreateToggle(UI.setContent, "Auto-Save (Periodic)", false, function(s)
+			Env.AutoSaveEnabled = s
+			if Env.V52 then
+				if s and (Env.V52.AutoSaveMin or 0) <= 0 then Env.V52.AutoSaveMin = math.max(1, math.floor((Env.AutoSaveInterval or 60) / 60)) end
+				Env.V52.AutoSaveClock = 0
+			end
+		end, {Gear = false})
 		CreateToggle(UI.setContent, "Auto-Save on Panic", true, function(s) Env.AutoSaveOnPanic = s end, {Gear = false})
 		CreateToggle(UI.setContent, "Auto-Panic (Error Guard)", true, function(s) Env.AutoPanicEnabled = s if not s then table.clear(Env.ErrorSpamWindow) table.clear(Env.ErrorSpamLastKey) end end, {Gear = false, KeepOnDisarm = true})
 		local viewportConn
@@ -5555,7 +5805,7 @@ __BUNDLE_MODULES["features/combat"] = function(GP)
 		})
 		gSilCore:Toggle("Show FOV", false, function(s)
 			State.SilentShowFOV = s
-			UI.silentFovCircle.Visible = s and not State.Streamproof
+			UI.silentFovCircle.Visible = s and not Env.IsHUDHidden()
 		end, {Gear = false, Color = State.SilentFOVColor, OnColor = function(c)
 			State.SilentFOVColor = c UI.silentFovStroke.Color = c
 		end})
@@ -5614,7 +5864,7 @@ __BUNDLE_MODULES["features/combat"] = function(GP)
 		gTrigCore:Slider("Delay in ms", 0, 300, 40, "ms", function(v) State.TriggerDelay = v end)
 		gTrigCore:Toggle("Show FOV", false, function(s)
 			State.TriggerShowFOV = s
-			UI.trigFovCircle.Visible = s and not State.Streamproof
+			UI.trigFovCircle.Visible = s and not Env.IsHUDHidden()
 		end, {Gear = false, Color = State.TriggerFOVColor, OnColor = function(c)
 			State.TriggerFOVColor = c UI.trigFovStroke.Color = c
 		end})
@@ -5682,20 +5932,41 @@ __BUNDLE_MODULES["features/combat"] = function(GP)
 			return list
 		end
 
+		local adminCache, adminPending = {}, {}
+		local function IsAdminCached(plr)
+			if not plr or typeof(plr) ~= "Instance" then return false end
+			local uid = plr.UserId
+			if adminCache[uid] ~= nil then return adminCache[uid] end
+			if game.CreatorType == Enum.CreatorType.User and uid == game.CreatorId then
+				adminCache[uid] = true
+				return true
+			end
+			if game.CreatorType == Enum.CreatorType.Group and game.CreatorId > 0 and not adminPending[uid] then
+				adminPending[uid] = true
+				task.spawn(function()
+					local ok, rank = pcall(function() return plr:GetRankInGroup(game.CreatorId) end)
+					adminPending[uid] = nil
+					adminCache[uid] = (ok and type(rank) == "number" and rank >= 250) == true
+				end)
+			end
+			return false
+		end
+
 		local function PassesCombatFilters(t, hum, hrp, head, isSilent)
-			local fPlayers,fNPC,fFriends,iDead,iRoll,iInvis,stopHp
+			local fPlayers,fNPC,fFriends,iDead,iRoll,iInvis,iAdmin,stopHp
 			if isSilent then
 				fPlayers,fNPC,fFriends=State.SilentFilterPlayers,State.SilentFilterNPC,State.SilentFilterFriends
-				iDead,iRoll,iInvis,stopHp=State.SilentIgnoreDead,State.SilentIgnoreRolling,State.SilentIgnoreInvisible,State.SilentStopAtHealthPct
+				iDead,iRoll,iInvis,iAdmin,stopHp=State.SilentIgnoreDead,State.SilentIgnoreRolling,State.SilentIgnoreInvisible,State.SilentIgnoreAdmin,State.SilentStopAtHealthPct
 			else
 				fPlayers,fNPC,fFriends=State.AimFilterPlayers,State.AimFilterNPC,State.AimFilterFriends
-				iDead,iRoll,iInvis,stopHp=State.AimIgnoreDead,State.AimIgnoreRolling,State.AimIgnoreInvisible,State.AimStopAtHealthPct
+				iDead,iRoll,iInvis,iAdmin,stopHp=State.AimIgnoreDead,State.AimIgnoreRolling,State.AimIgnoreInvisible,State.AimIgnoreAdmin,State.AimStopAtHealthPct
 			end
 			if not fPlayers and not fNPC then fPlayers,fNPC=true,true end
 
 			if t.IsNPC and not fNPC then return false end
 			if not t.IsNPC and not fPlayers then return false end
 			if not fFriends and not t.IsNPC and (t.IsFriend or t.FriendKnown==false) then return false end
+			if iAdmin and not t.IsNPC and t.PlayerObj and IsAdminCached(t.PlayerObj) then return false end
 			if iDead and hum.Health<=0 then return false end
 			if stopHp > 0 and (hum.Health / math.max(hum.MaxHealth, 1)) * 100 <= stopHp then return false end
 			if iInvis and head and head.Transparency > 0.85 then return false end
@@ -5868,7 +6139,7 @@ end
 
 -- GamePro V47 // features/visuals.lua (Visuals UI & Pooled ESP / Radar / Arrows Engine)
 __BUNDLE_MODULES["features/visuals"] = function(GP)
-	local Svc, Layout, Env, Colors, State, UI, Runtime, TrackConn = GP.Svc, GP.Layout, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime, GP.TrackConn
+	local Svc, player, Layout, Env, Colors, State, UI, Runtime, TrackConn = GP.Svc, GP.player, GP.Layout, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime, GP.TrackConn
 	local corner, stroke, isPartOfMyChar, CreateCategory = GP.corner, GP.stroke, GP.isPartOfMyChar, GP.CreateCategory
 	local camera = GP.camera
 	GP.OnCameraChanged(function(c) camera = c end)
@@ -5937,7 +6208,7 @@ __BUNDLE_MODULES["features/visuals"] = function(GP)
 		gFilt:Toggle("Use team colors", false, function(v) State.ESPTeamColors=v Env.EntityCacheDirty=true if Env.ESPPatch then Env.ESPPatch("ESPTeamColors",v) end end, {Gear=false})
 		gFilt:Toggle("Show Friends", true, function(s) State.ESPShowFriends = s if Env.ESPPatch then Env.ESPPatch("ESPShowFriends", s) end end, {Gear = false, Color = Color3.fromRGB(55, 225, 65)})
 		Env.BindNextPreset("3DHighlight","toggle")
-		gFilt:Toggle("3D Highlight", false, function(s) State.ESPChams = s if Env.ESPPatch then Env.ESPPatch("ESPChams", s) end end, {
+		gFilt:Toggle("3D Highlight", false, function(s) State.ESPChams = s if Env.ESPPatch then Env.ESPPatch("ESPChams", s) end Env.SyncToggleVisual("3D Chams Highlight", s) end, {
 			Gear = true, Color = State.ColChams, OnColor = function(c) State.ColChams = c if Env.ESPPatch then Env.ESPPatch("ColChams", c) end end
 		})
 		gFilt:Toggle("Visible Check", false, function(s) State.ESPVisibleCheck = s if Env.ESPPatch then Env.ESPPatch("ESPVisibleCheck", s) end end, {
@@ -5953,7 +6224,7 @@ __BUNDLE_MODULES["features/visuals"] = function(GP)
 		local SubVeh = CatVisuals:AddSubTab("V", "Vehicles")
 		Env.UIHandles.SubVeh = SubVeh
 		local gVehEsp = SubVeh:AddGroupbox("Left", "V", "Vehicle Chams")
-		gVehEsp:Toggle("3D Chams Highlight", false, function(s) State.ESPChams = s end, {Gear = true})
+		gVehEsp:Toggle("3D Chams Highlight", false, function(s) State.ESPChams = s if Env.ESPPatch then Env.ESPPatch("ESPChams", s) end Env.SyncToggleVisual("3D Highlight", s) end, {Gear = true})
 		gVehEsp:Slider("Chams Fill Transparency", 0, 95, 65, "%", function(v) State.ChamsFillTrans = v end)
 
 		local SubWorld = CatVisuals:AddSubTab("N", "World")
@@ -6005,7 +6276,7 @@ __BUNDLE_MODULES["features/visuals"] = function(GP)
 		Env.BindNextPreset("EnableRadar","toggle")
 		Env.RadarSwitch=gRadLeft:Toggle("Enable Radar", false, function(s)
 			State.ShowRadar = s
-			UI.radarFrame.Visible = s and not State.Streamproof
+			UI.radarFrame.Visible = s and not Env.IsHUDHidden()
 		end, {Gear = true})
 		gRadLeft:Toggle("Show Players", true, function(s) State.RadarShowPlayers = s end, {Gear = false})
 		gRadLeft:Toggle("Show NPC", true, function(s) State.RadarShowNPC = s end, {Gear = false})
@@ -6284,7 +6555,7 @@ __BUNDLE_MODULES["features/visuals"] = function(GP)
 
 		local function UpdateBonusVisuals()
 			if not camera then return end
-			if State.ChinaHat and not State.Streamproof and Env.CachedChar and Env.CachedChar:FindFirstChild("Head") then
+			if State.ChinaHat and not Env.IsHUDHidden() and Env.CachedChar and Env.CachedChar:FindFirstChild("Head") then
 				local headPos = Env.CachedChar.Head.Position
 				local topWorld = headPos + Vector3.new(0, 1.85, 0)
 				local top2D, topVis = camera:WorldToViewportPoint(topWorld)
@@ -6319,7 +6590,7 @@ __BUNDLE_MODULES["features/visuals"] = function(GP)
 				for i = 1, 16 do Env.ChinaHatLines[i].Visible = false end
 			end
 
-			if State.WaypointESP and not State.Streamproof then
+			if State.WaypointESP and not Env.IsHUDHidden() then
 				for _, wp in ipairs(Env.Waypoints) do
 					if wp.Label then
 						local sp, onScr = camera:WorldToViewportPoint(wp.Pos)
@@ -7307,7 +7578,7 @@ __BUNDLE_MODULES["features/tools"] = function(GP)
 			end,{Gear=false})
 			local elapsed=0
 			TrackConn(Env.OnHeartbeat("Keybinds",function(dt)
-				if not panel.Visible or State.Streamproof then return end
+				if not panel.Visible or Env.IsHUDHidden() then return end
 				elapsed+=dt
 				if elapsed>=0.2 then elapsed=0 refresh() end
 			end, 0.50, 0.20),panel)
@@ -7521,12 +7792,12 @@ __BUNDLE_MODULES["features/tools"] = function(GP)
 			function Env.GuidesActive() return graph.Visible or strip.Visible or Env.RoutePreview or #routeParts>0 or #measureParts>0 end
 			function Env.StepGuides(dt,cam)
 				if graph.Visible then graphStep(dt) end
-				if strip.Visible and not State.Streamproof then compass(cam) end
+				if strip.Visible and not Env.IsHUDHidden() then compass(cam) end
 				timer=timer+dt
 				if timer<.2 then return end
-				for _,p in ipairs(measureParts) do p.Transparency=State.Streamproof and 1 or 0 end
+				for _,p in ipairs(measureParts) do p.Transparency=Env.IsHUDHidden() and 1 or 0 end
 				timer=0
-				if not Env.RoutePreview or State.Streamproof then trim(routeParts,0) return end
+				if not Env.RoutePreview or Env.IsHUDHidden() then trim(routeParts,0) return end
 				local path=Env.Route and Env.Route.path or Env.RoutePath()
 				for i=2,#path do segment(routeParts,i-1,path[i-1].Position,path[i].Position,Colors.Accent) end
 				trim(routeParts,math.max(0,#path-1))
@@ -22886,15 +23157,15 @@ __BUNDLE_MODULES["features/v52_suite"] = function(GP)
 		V52.RecoveryHBClock = (V52.RecoveryHBClock or 0) + dt
 		if V52.RecoveryHBClock >= 30.0 then
 			V52.RecoveryHBClock = 0
-			if Env.BootstrapCompleted and GP.Exec and GP.Exec.HasFS and not GP.Exec.TestIsolationActive then
+			if Env.AutoSaveOnCrash and Env.BootstrapCompleted and GP.Exec and GP.Exec.HasFS and not GP.Exec.TestIsolationActive then
 				if Env.UpdateRecoveryHeartbeat then pcall(Env.UpdateRecoveryHeartbeat, GP.Exec) end
 				if (Env.ProfileDirty or Env.UserProfileTouched) and Env.SaveUnsavedRecovery then
 					pcall(Env.SaveUnsavedRecovery, GP.Exec)
 				end
 			end
 		end
-		-- Bug 25, 26 & 56 Fix: Auto-Save laeuft vollstaendig ueber den zentralen ProfileManager (mit AutoSaveUnlocked-Sperre)
-		if V52.AutoSaveMin > 0 then
+		-- Bug 25, 26 & 56 Fix: Periodisches Auto-Save (nur bei User-Opt-in Env.AutoSaveEnabled == true)
+		if Env.AutoSaveEnabled and V52.AutoSaveMin > 0 then
 			V52.AutoSaveClock = V52.AutoSaveClock + dt
 			if V52.AutoSaveClock >= V52.AutoSaveMin * 60 then
 				V52.AutoSaveClock = 0
@@ -23024,6 +23295,836 @@ __BUNDLE_MODULES["features/v52_suite"] = function(GP)
 	end
 end
 
+
+-- GamePro V57.2 // features/v57_2_expansion.lua (World Presets, Trails, Prompt ESP, Orbit Cam, Safe-Fall, Map Finder, Favorites Quickbar & Command Bar)
+__BUNDLE_MODULES["features/v57_2_expansion"] = function(GP)
+	local Svc, player, Env, Colors, State, UI, Runtime, TrackConn = GP.Svc, GP.player, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime, GP.TrackConn
+	local DragController, corner, stroke, Notify, CreateCategory, getTargetRoot = GP.DragController, GP.corner, GP.stroke, GP.Notify, GP.CreateCategory, GP.getTargetRoot
+	local camera = GP.camera
+	GP.OnCameraChanged(function(c) camera = c end)
+
+	local X = {
+		NoFog = false,
+		OrigFogEnd = Svc.Lighting.FogEnd,
+		OrigAtmoDensity = {},
+		LockTime = false,
+		LockedClockTime = 14,
+		BloomOn = false,
+		BloomIntensity = 0.6,
+		BloomInst = nil,
+		DofOn = false,
+		DofFocus = 35,
+		DofInst = nil,
+
+		TrailOn = false,
+		TrailTargetMode = "Self",
+		TrailLifetime = 5,
+		TrailColor = Color3.fromRGB(105, 160, 255),
+		TrailInst = nil,
+		TrailAtt0 = nil,
+		TrailAtt1 = nil,
+		TrailRoot = nil,
+
+		PromptESP = false,
+		PromptMaxDist = 180,
+		PromptPool = {},
+		PromptScanClock = 0,
+
+		TargetBeamOn = false,
+		TargetBeamMode = "Selected Target",
+		TargetBeamColor = Color3.fromRGB(238, 130, 168),
+		BeamInst = nil,
+		BeamAtt0 = nil,
+		BeamAtt1 = nil,
+
+		OrbitOn = false,
+		OrbitTarget = "Self",
+		OrbitRadius = 16,
+		OrbitHeight = 6,
+		OrbitSpeed = 1.2,
+		OrbitAngle = 0,
+		OrbitPrevType = nil,
+
+		SafeFallOn = false,
+		SafeFallMaxSpeed = 55,
+
+		ConflictGuard = true,
+		FavBarVisible = false,
+		FinderHighlights = {},
+	}
+
+	-- ========================================================================
+	-- 1. VISUALS -> WORLD (Wetter/Atmosphere, Bloom, DOF, Trail, Prompt ESP, Beam)
+	-- ========================================================================
+	local CatVisuals = CreateCategory("V", "Visuals")
+	local SubWorld = Env.UIHandles.SubWorld or CatVisuals:AddSubTab("N", "World")
+
+	local gAtmo = SubWorld:AddGroupbox("Right", "N", "V57.2 Atmosphere & Camera FX")
+
+	local function applyNoFog(enable)
+		X.NoFog = enable
+		if enable then
+			X.OrigFogEnd = Svc.Lighting.FogEnd
+			Svc.Lighting.FogEnd = 100000
+			for _, obj in ipairs(Svc.Lighting:GetChildren()) do
+				if obj:IsA("Atmosphere") then
+					if X.OrigAtmoDensity[obj] == nil then X.OrigAtmoDensity[obj] = obj.Density end
+					obj.Density = 0
+				end
+			end
+		else
+			Svc.Lighting.FogEnd = X.OrigFogEnd or Env.OrigLighting.FogEnd
+			for obj, dens in pairs(X.OrigAtmoDensity) do
+				if obj and obj.Parent then obj.Density = dens end
+			end
+			table.clear(X.OrigAtmoDensity)
+		end
+	end
+
+	local function updateBloom()
+		if not X.BloomOn then
+			if X.BloomInst then X.BloomInst:Destroy() X.BloomInst = nil end
+			return
+		end
+		if not X.BloomInst or not X.BloomInst.Parent then
+			X.BloomInst = Instance.new("BloomEffect")
+			X.BloomInst.Name = "GameProBloom"
+			X.BloomInst.Threshold = 1.1
+			X.BloomInst.Size = 24
+			X.BloomInst.Parent = Svc.Lighting
+		end
+		X.BloomInst.Intensity = X.BloomIntensity
+	end
+
+	local function updateDOF()
+		if not X.DofOn then
+			if X.DofInst then X.DofInst:Destroy() X.DofInst = nil end
+			return
+		end
+		if not X.DofInst or not X.DofInst.Parent then
+			X.DofInst = Instance.new("DepthOfFieldEffect")
+			X.DofInst.Name = "GameProDOF"
+			X.DofInst.InFocusRadius = 25
+			X.DofInst.FarIntensity = 0.35
+			X.DofInst.NearIntensity = 0.15
+			X.DofInst.Parent = Svc.Lighting
+		end
+		X.DofInst.FocusDistance = X.DofFocus
+	end
+
+	gAtmo:Toggle("Remove Fog & Atmosphere (Local)", false, applyNoFog, {Gear = true})
+	gAtmo:Toggle("Lock Time of Day", false, function(s) X.LockTime = s end, {Gear = false})
+	gAtmo:Slider("Locked Hour", 0, 24, 14, "h", function(v)
+		X.LockedClockTime = v
+		if X.LockTime then Svc.Lighting.ClockTime = v end
+	end, 1)
+	gAtmo:Toggle("Photo Bloom Effect", false, function(s) X.BloomOn = s updateBloom() end, {Gear = false})
+	gAtmo:Slider("Bloom Intensity", 0.1, 2.5, 0.6, "", function(v) X.BloomIntensity = v updateBloom() end, 2)
+	gAtmo:Toggle("Photo Depth of Field", false, function(s) X.DofOn = s updateDOF() end, {Gear = false})
+	gAtmo:Slider("DOF Focus Distance", 5, 200, 35, " st", function(v) X.DofFocus = v updateDOF() end)
+
+	local gTrail = SubWorld:AddGroupbox("Right", "*", "V57.2 Trails, Prompts & 3D Line")
+
+	local function clearTrail()
+		if X.TrailInst then X.TrailInst:Destroy() X.TrailInst = nil end
+		if X.TrailAtt0 then X.TrailAtt0:Destroy() X.TrailAtt0 = nil end
+		if X.TrailAtt1 then X.TrailAtt1:Destroy() X.TrailAtt1 = nil end
+		X.TrailRoot = nil
+	end
+
+	local function ensureTrail()
+		if not X.TrailOn or Env.IsHUDHidden() then
+			clearTrail()
+			return
+		end
+		local targetRoot = (X.TrailTargetMode == "Selected Target") and getTargetRoot() or Env.CachedRoot
+		if not targetRoot or not targetRoot.Parent then
+			clearTrail()
+			return
+		end
+		if X.TrailRoot ~= targetRoot or not X.TrailInst or not X.TrailInst.Parent then
+			clearTrail()
+			X.TrailRoot = targetRoot
+			local a0 = Instance.new("Attachment", targetRoot)
+			a0.Name = "GameProTrailA0" a0.Position = Vector3.new(0, 0.7, 0)
+			local a1 = Instance.new("Attachment", targetRoot)
+			a1.Name = "GameProTrailA1" a1.Position = Vector3.new(0, -0.7, 0)
+			local tr = Instance.new("Trail", targetRoot)
+			tr.Name = "GameProBreadcrumbTrail"
+			tr.Attachment0 = a0
+			tr.Attachment1 = a1
+			tr.LightEmission = 0.6
+			tr.FaceCamera = true
+			tr.WidthScale = NumberSequence.new({NumberSequenceKeypoint.new(0, 0.45), NumberSequenceKeypoint.new(1, 0.05)})
+			tr.Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 0.15), NumberSequenceKeypoint.new(1, 1)})
+			X.TrailAtt0, X.TrailAtt1, X.TrailInst = a0, a1, tr
+		end
+		if X.TrailInst then
+			X.TrailInst.Lifetime = X.TrailLifetime
+			X.TrailInst.Color = ColorSequence.new(X.TrailColor)
+		end
+	end
+
+	gTrail:Toggle("Breadcrumb Trail (Laufspur)", false, function(s)
+		X.TrailOn = s
+		ensureTrail()
+	end, {Gear = true, Color = X.TrailColor, OnColor = function(c) X.TrailColor = c ensureTrail() end})
+	gTrail:Dropdown("Trail Target", {"Self", "Selected Target"}, 1, function(v)
+		X.TrailTargetMode = v
+		clearTrail()
+		ensureTrail()
+	end)
+	gTrail:Slider("Trail Lifetime", 1, 20, 5, "s", function(v)
+		X.TrailLifetime = v
+		if X.TrailInst then X.TrailInst.Lifetime = v end
+	end)
+
+	local function clearPromptESP()
+		for obj, bb in pairs(X.PromptPool) do
+			if bb and bb.Parent then bb:Destroy() end
+			X.PromptPool[obj] = nil
+		end
+	end
+
+	local function updatePromptESP()
+		if not X.PromptESP or Env.IsHUDHidden() or not Env.CachedRoot then
+			clearPromptESP()
+			return
+		end
+		local myPos = Env.CachedRoot.Position
+		local seen = {}
+		for _, obj in ipairs(workspace:GetDescendants()) do
+			if obj:IsA("ProximityPrompt") or obj:IsA("ClickDetector") then
+				local parentPart = obj.Parent
+				if parentPart and parentPart:IsA("Attachment") then parentPart = parentPart.Parent end
+				if parentPart and parentPart:IsA("BasePart") then
+					local dist = (parentPart.Position - myPos).Magnitude / 3.2
+					if dist <= X.PromptMaxDist then
+						seen[obj] = true
+						local bb = X.PromptPool[obj]
+						if not bb or not bb.Parent then
+							bb = Instance.new("BillboardGui")
+							bb.Name = "GameProPromptESP"
+							bb.AlwaysOnTop = true
+							bb.Size = UDim2.fromOffset(150, 22)
+							bb.StudsOffset = Vector3.new(0, 2.2, 0)
+							bb.Adornee = parentPart
+							bb.Parent = UI.gui
+							local lbl = Instance.new("TextLabel", bb)
+							lbl.Name = "Lbl"
+							lbl.Size = UDim2.fromScale(1, 1)
+							lbl.BackgroundColor3 = Colors.WindowBg
+							lbl.BackgroundTransparency = 0.25
+							lbl.Font = Enum.Font.GothamBold
+							lbl.TextSize = 10
+							lbl.TextColor3 = Colors.Accent
+							corner(lbl, 4)
+							X.PromptPool[obj] = bb
+						end
+						local lbl = bb:FindFirstChild("Lbl")
+						if lbl then
+							local tag = obj:IsA("ProximityPrompt")
+								and (obj.ActionText ~= "" and obj.ActionText or obj.ObjectText ~= "" and obj.ObjectText or parentPart.Name)
+								or ("Click: " .. parentPart.Name)
+							lbl.Text = string.format("%s [%dm]", tag, math.floor(dist))
+						end
+					end
+				end
+			end
+		end
+		for obj, bb in pairs(X.PromptPool) do
+			if not seen[obj] or not obj.Parent then
+				if bb and bb.Parent then bb:Destroy() end
+				X.PromptPool[obj] = nil
+			end
+		end
+	end
+
+	gTrail:Toggle("ProximityPrompt & ClickDetector ESP", false, function(s)
+		X.PromptESP = s
+		if not s then clearPromptESP() else updatePromptESP() end
+	end, {Gear = true})
+	gTrail:Slider("Prompt ESP Max Distance", 20, 600, 180, "m", function(v) X.PromptMaxDist = v end)
+	gTrail:FullButton("Trigger Nearest ProximityPrompt", function()
+		if not Env.CachedRoot then return end
+		local best, bestDist = nil, math.huge
+		local myPos = Env.CachedRoot.Position
+		for _, obj in ipairs(workspace:GetDescendants()) do
+			if obj:IsA("ProximityPrompt") and obj.Enabled then
+				local p = obj.Parent
+				if p and p:IsA("Attachment") then p = p.Parent end
+				if p and p:IsA("BasePart") then
+					local d = (p.Position - myPos).Magnitude
+					if d < bestDist then bestDist = d best = obj end
+				end
+			end
+		end
+		if not best then Notify("Prompts", "Kein aktiver ProximityPrompt gefunden.", "Warn") return end
+		local fireFn = (getfenv and getfenv(0).fireproximityprompt) or (getgenv and getgenv().fireproximityprompt)
+		if type(fireFn) == "function" then
+			local ok = pcall(fireFn, best)
+			Notify("Prompts", ok and ("Ausgeloest: " .. (best.ActionText ~= "" and best.ActionText or best.Name)) or "Ausloesen fehlgeschlagen.", ok and "Success" or "Warn")
+		else
+			Notify("Prompts", "Naechster Prompt: " .. best.Name .. " (" .. math.floor(bestDist / 3.2) .. "m) - fireproximityprompt nicht verfuegbar.", "Info")
+		end
+	end)
+
+	local function clearTargetBeam()
+		if X.BeamInst then X.BeamInst:Destroy() X.BeamInst = nil end
+		if X.BeamAtt0 then X.BeamAtt0:Destroy() X.BeamAtt0 = nil end
+		if X.BeamAtt1 then X.BeamAtt1:Destroy() X.BeamAtt1 = nil end
+	end
+
+	local function updateTargetBeam()
+		if not X.TargetBeamOn or Env.IsHUDHidden() or not Env.CachedRoot or not Env.CachedRoot.Parent then
+			clearTargetBeam()
+			return
+		end
+		local destPart, destPos = nil, nil
+		if X.TargetBeamMode == "Selected Target" then
+			destPart = getTargetRoot()
+		else
+			local bestD = math.huge
+			for _, wp in ipairs(Env.Waypoints) do
+				if wp.Visible and not Env.HiddenGroups[wp.group] then
+					local d = (wp.Pos - Env.CachedRoot.Position).Magnitude
+					if d < bestD then bestD = d destPos = wp.Pos end
+				end
+			end
+		end
+		if not destPart and not destPos then
+			clearTargetBeam()
+			return
+		end
+		if not X.BeamAtt0 or X.BeamAtt0.Parent ~= Env.CachedRoot then
+			clearTargetBeam()
+			X.BeamAtt0 = Instance.new("Attachment", Env.CachedRoot)
+			X.BeamAtt0.Name = "GameProBeamA0"
+		end
+		if destPart then
+			if not X.BeamAtt1 or X.BeamAtt1.Parent ~= destPart then
+				if X.BeamAtt1 then X.BeamAtt1:Destroy() end
+				X.BeamAtt1 = Instance.new("Attachment", destPart)
+				X.BeamAtt1.Name = "GameProBeamA1"
+			end
+		else
+			local anchor = workspace.Terrain
+			if not X.BeamAtt1 or X.BeamAtt1.Parent ~= anchor then
+				if X.BeamAtt1 then X.BeamAtt1:Destroy() end
+				X.BeamAtt1 = Instance.new("Attachment", anchor)
+				X.BeamAtt1.Name = "GameProBeamA1"
+			end
+			X.BeamAtt1.WorldPosition = destPos
+		end
+		if not X.BeamInst or not X.BeamInst.Parent then
+			X.BeamInst = Instance.new("Beam", Env.CachedRoot)
+			X.BeamInst.Name = "GameProTargetBeam"
+			X.BeamInst.Width0 = 0.14
+			X.BeamInst.Width1 = 0.14
+			X.BeamInst.FaceCamera = true
+			X.BeamInst.LightEmission = 0.8
+		end
+		X.BeamInst.Attachment0 = X.BeamAtt0
+		X.BeamInst.Attachment1 = X.BeamAtt1
+		X.BeamInst.Color = ColorSequence.new(X.TargetBeamColor)
+	end
+
+	gTrail:Toggle("3D Ziel-Linie (Beam)", false, function(s)
+		X.TargetBeamOn = s
+		if not s then clearTargetBeam() else updateTargetBeam() end
+	end, {Gear = true, Color = X.TargetBeamColor, OnColor = function(c) X.TargetBeamColor = c if X.BeamInst then X.BeamInst.Color = ColorSequence.new(c) end end})
+	gTrail:Dropdown("3D Ziel-Linie Ziel", {"Selected Target", "Nearest Waypoint"}, 1, function(v)
+		X.TargetBeamMode = v
+		clearTargetBeam()
+	end)
+
+	-- ========================================================================
+	-- 2. MOVEMENT & KAMERA (Orbit-Kamera & Safe-Fall)
+	-- ========================================================================
+	local selfTab = Env.SelfTab
+	if selfTab then
+		local gOrbit = selfTab:AddGroupbox("Right", "V", "V57.2 Orbit Camera & Safe-Fall")
+		local function setOrbit(enable)
+			X.OrbitOn = enable
+			if enable then
+				if State.Freecam then State.Freecam = false Env.SyncToggleVisual("FreeCam", false) end
+				if State.Spectating then State.Spectating = false end
+				if camera then
+					X.OrbitPrevType = camera.CameraType
+					camera.CameraType = Enum.CameraType.Scriptable
+				end
+			else
+				if camera then
+					camera.CameraType = X.OrbitPrevType or Enum.CameraType.Custom
+					if Env.CachedHum and Env.CachedHum.Parent then camera.CameraSubject = Env.CachedHum end
+				end
+				X.OrbitPrevType = nil
+			end
+		end
+		X.SetOrbit = setOrbit
+		gOrbit:Toggle("Orbit Camera (360°)", false, setOrbit, {Gear = true})
+		gOrbit:Dropdown("Orbit Target", {"Self", "Selected Target"}, 1, function(v) X.OrbitTarget = v end)
+		gOrbit:Slider("Orbit Radius", 6, 60, 16, " st", function(v) X.OrbitRadius = v end)
+		gOrbit:Slider("Orbit Height", -10, 30, 6, " st", function(v) X.OrbitHeight = v end)
+		gOrbit:Slider("Orbit Speed", 0.2, 5.0, 1.2, "x", function(v) X.OrbitSpeed = v end, 1)
+		gOrbit:Toggle("Safe-Fall (Clamp Fall Speed)", false, function(s) X.SafeFallOn = s end, {Gear = true, Info = "Begrenzt die Fallgeschwindigkeit lokal gegen harte Landungen."})
+		gOrbit:Slider("Max Fall Speed", 20, 150, 55, " st/s", function(v) X.SafeFallMaxSpeed = v end)
+	end
+
+	-- ========================================================================
+	-- 3. RESOURCES -> WORLD TOOLS (Map-Objekt-Finder)
+	-- ========================================================================
+	local CatRes = CreateCategory("R", "Resources")
+	local SubRes = CatRes:AddSubTab("R", "World Tools")
+	local gFinder = SubRes:AddGroupbox("Right", "R", "V57.2 Map Object Finder")
+
+	local findBox = Instance.new("TextBox", gFinder.Frame)
+	findBox.Size = UDim2.new(1, -24, 0, 28)
+	findBox.BackgroundColor3 = Colors.ElementBg
+	findBox.PlaceholderText = "Name oder Klasse (z.B. SpawnLocation, Chest)..."
+	findBox.PlaceholderColor3 = Colors.TextMuted
+	findBox.Text = ""
+	findBox.ClearTextOnFocus = false
+	findBox.TextColor3 = Colors.TextMain
+	findBox.Font = Enum.Font.Gotham
+	findBox.TextSize = 11
+	corner(findBox, 5)
+
+	local findResults = Instance.new("Frame", gFinder.Frame)
+	findResults.Size = UDim2.new(1, 0, 0, 0)
+	findResults.AutomaticSize = Enum.AutomaticSize.Y
+	findResults.BackgroundTransparency = 1
+	local findLayout = Instance.new("UIListLayout", findResults)
+	findLayout.Padding = UDim.new(0, 4)
+
+	local function clearFinderHighlights()
+		for _, hl in ipairs(X.FinderHighlights) do
+			if hl and hl.Parent then hl:Destroy() end
+		end
+		table.clear(X.FinderHighlights)
+	end
+
+	local function getObjPos(obj)
+		if obj:IsA("BasePart") then return obj.Position end
+		if obj:IsA("Model") then
+			local ok, cf = pcall(function() return obj:GetPivot() end)
+			if ok and typeof(cf) == "CFrame" then return cf.Position end
+		end
+		return nil
+	end
+
+	local finderRev = 0
+	gFinder:FullButton("Objekte in Workspace suchen", function()
+		local q = string.lower((findBox.Text or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+		if q == "" then Notify("Map Finder", "Bitte Suchbegriff eingeben.", "Warn") return end
+		finderRev += 1
+		local myRev = finderRev
+		findResults:ClearAllChildren()
+		local nl = Instance.new("UIListLayout", findResults) nl.Padding = UDim.new(0, 4)
+		task.spawn(function()
+			local matches = {}
+			local myPos = Env.CachedRoot and Env.CachedRoot.Position or Vector3.zero
+			for i, obj in ipairs(workspace:GetDescendants()) do
+				if not State.Running or myRev ~= finderRev then return end
+				if (obj:IsA("BasePart") or obj:IsA("Model")) and obj ~= Env.CachedChar then
+					if string.find(string.lower(obj.Name), q, 1, true) or string.find(string.lower(obj.ClassName), q, 1, true) then
+						local p = getObjPos(obj)
+						if p then
+							table.insert(matches, {Obj = obj, Pos = p, Dist = (p - myPos).Magnitude / 3.2})
+							if #matches >= 40 then break end
+						end
+					end
+				end
+				if i % 500 == 0 then task.wait() end
+			end
+			if not State.Running or myRev ~= finderRev then return end
+			table.sort(matches, function(a, b) return a.Dist < b.Dist end)
+			if #matches == 0 then
+				Notify("Map Finder", "Keine Treffer fuer '" .. q .. "'.", "Info")
+				return
+			end
+			for i = 1, math.min(10, #matches) do
+				local m = matches[i]
+				local row = Instance.new("Frame", findResults)
+				row.Size = UDim2.new(1, -16, 0, 28)
+				row.BackgroundColor3 = Colors.ElementBg
+				corner(row, 4)
+				local lbl = Instance.new("TextLabel", row)
+				lbl.Size = UDim2.new(1, -96, 1, 0) lbl.Position = UDim2.fromOffset(8, 0)
+				lbl.BackgroundTransparency = 1 lbl.Font = Enum.Font.Gotham lbl.TextSize = 10
+				lbl.TextColor3 = Colors.TextMain lbl.TextXAlignment = Enum.TextXAlignment.Left
+				lbl.TextTruncate = Enum.TextTruncate.AtEnd
+				lbl.Text = string.format("%s (%s) [%dm]", m.Obj.Name, m.Obj.ClassName, math.floor(m.Dist))
+				local hlBtn = Instance.new("TextButton", row)
+				hlBtn.Size = UDim2.fromOffset(40, 22) hlBtn.Position = UDim2.new(1, -86, 0.5, -11)
+				hlBtn.BackgroundColor3 = Colors.ActiveTabBg hlBtn.Text = "HL" hlBtn.Font = Enum.Font.GothamBold
+				hlBtn.TextSize = 9 hlBtn.TextColor3 = Colors.Accent corner(hlBtn, 4)
+				hlBtn.MouseButton1Click:Connect(function()
+					if not m.Obj or not m.Obj.Parent then return end
+					local hl = Instance.new("Highlight")
+					hl.Name = "GameProFinderHL"
+					hl.Adornee = m.Obj
+					hl.FillColor = Colors.Accent
+					hl.FillTransparency = 0.5
+					hl.Parent = UI.gui
+					table.insert(X.FinderHighlights, hl)
+					task.delay(6, function() if hl and hl.Parent then hl:Destroy() end end)
+				end)
+				local tpBtn = Instance.new("TextButton", row)
+				tpBtn.Size = UDim2.fromOffset(40, 22) tpBtn.Position = UDim2.new(1, -42, 0.5, -11)
+				tpBtn.BackgroundColor3 = Colors.GreenBtn tpBtn.Text = "TP" tpBtn.Font = Enum.Font.GothamBold
+				tpBtn.TextSize = 9 tpBtn.TextColor3 = Color3.new(1, 1, 1) corner(tpBtn, 4)
+				tpBtn.MouseButton1Click:Connect(function()
+					local p = m.Obj and m.Obj.Parent and getObjPos(m.Obj)
+					if p and Env.CachedRoot then
+						local cf = CFrame.new(p + Vector3.new(0, 4, 0))
+						Env.CachedRoot.CFrame = cf
+						Env.MarkUserTeleport(cf)
+						Notify("Map Finder", "Teleportiert zu " .. m.Obj.Name, "Success")
+					end
+				end)
+			end
+			Notify("Map Finder", #matches .. " Treffer gefunden (Top " .. math.min(10, #matches) .. " angezeigt).", "Success")
+		end)
+	end)
+	gFinder:FullButton("Finder-Highlights entfernen", clearFinderHighlights)
+
+	-- ========================================================================
+	-- 4. FAVORITEN-QUICKBAR (Floating Leiste fuer angepinnte Env.Favorites)
+	-- ========================================================================
+	local favBar = Instance.new("Frame", UI.masterRoot)
+	UI.favQuickBar = favBar
+	favBar.Name = "FavoritesQuickBar"
+	favBar.Size = UDim2.fromOffset(210, 40)
+	favBar.AutomaticSize = Enum.AutomaticSize.Y
+	favBar.Position = UDim2.fromOffset(18, 430)
+	favBar.BackgroundColor3 = Colors.WindowBg
+	favBar.BackgroundTransparency = 0.08
+	favBar.Visible = false
+	favBar.ZIndex = 26
+	corner(favBar, 7)
+	stroke(favBar, Colors.AccentDim, 1)
+
+	local favHeader = Instance.new("TextLabel", favBar)
+	favHeader.Size = UDim2.new(1, 0, 0, 24)
+	favHeader.BackgroundTransparency = 1
+	favHeader.Font = Enum.Font.GothamBold
+	favHeader.TextSize = 11
+	favHeader.TextColor3 = Colors.Accent
+	favHeader.Text = "Favoriten Quickbar"
+	favHeader.Active = true
+	favHeader.ZIndex = 27
+	table.insert(Env.AccentTexts, favHeader)
+	TrackConn(favHeader.InputBegan:Connect(function(inp) DragController.StartOverlay(inp, favBar) end), favHeader)
+
+	local favList = Instance.new("Frame", favBar)
+	favList.Size = UDim2.new(1, -12, 0, 0)
+	favList.Position = UDim2.fromOffset(6, 26)
+	favList.AutomaticSize = Enum.AutomaticSize.Y
+	favList.BackgroundTransparency = 1
+	favList.ZIndex = 27
+	local favListLayout = Instance.new("UIListLayout", favList)
+	favListLayout.Padding = UDim.new(0, 4)
+	local favPad = Instance.new("UIPadding", favList)
+	favPad.PaddingBottom = UDim.new(0, 6)
+
+	local function refreshFavoritesQuickBar()
+		if not favList or not favList.Parent then return end
+		for _, ch in ipairs(favList:GetChildren()) do
+			if ch:IsA("GuiObject") then ch:Destroy() end
+		end
+		local count = 0
+		for key, pinned in pairs(Env.Favorites) do
+			if pinned then
+				local w = Env.AllTogglesMap[key]
+				if w and w.Get and w.Set then
+					count += 1
+					local on = w.Get()
+					local b = Instance.new("TextButton", favList)
+					b.Size = UDim2.new(1, 0, 0, 24)
+					b.BackgroundColor3 = on and Colors.ActiveTabBg or Colors.ElementBg
+					b.Text = (on and "● " or "○ ") .. tostring(w.Label or key)
+					b.Font = Enum.Font.GothamMedium
+					b.TextSize = 10
+					b.TextColor3 = on and Colors.Accent or Colors.TextMain
+					b.TextXAlignment = Enum.TextXAlignment.Left
+					b.TextTruncate = Enum.TextTruncate.AtEnd
+					b.ZIndex = 28
+					corner(b, 4)
+					local bp = Instance.new("UIPadding", b) bp.PaddingLeft = UDim.new(0, 8)
+					b.MouseButton1Click:Connect(function()
+						Env.ApplyWidgetChange(w, not w.Get())
+						refreshFavoritesQuickBar()
+					end)
+				end
+			end
+		end
+		if count == 0 then
+			local empty = Instance.new("TextLabel", favList)
+			empty.Size = UDim2.new(1, 0, 0, 22)
+			empty.BackgroundTransparency = 1
+			empty.Font = Enum.Font.Gotham
+			empty.TextSize = 10
+			empty.TextColor3 = Colors.TextMuted
+			empty.Text = "Rechtsklick auf Toggle -> Pin"
+			empty.ZIndex = 28
+		end
+		favBar.Visible = X.FavBarVisible and not Env.IsHUDHidden()
+	end
+	Env.RefreshFavoritesQuickBar = refreshFavoritesQuickBar
+	local prevRefreshQuick = Env.RefreshQuickPanel
+	Env.RefreshQuickPanel = function(...)
+		if type(prevRefreshQuick) == "function" then pcall(prevRefreshQuick, ...) end
+		refreshFavoritesQuickBar()
+	end
+
+	-- ========================================================================
+	-- 5. QUICK COMMAND BAR (Ctrl + Shift + K)
+	-- ========================================================================
+	local cmdWin = Instance.new("Frame", UI.masterRoot)
+	UI.commandBarWin = cmdWin
+	cmdWin.Name = "GameProCommandBar"
+	cmdWin.Size = UDim2.fromOffset(420, 74)
+	cmdWin.AnchorPoint = Vector2.new(0.5, 0)
+	cmdWin.Position = UDim2.new(0.5, 0, 0, 68)
+	cmdWin.BackgroundColor3 = Colors.WindowBg
+	cmdWin.Visible = false
+	cmdWin.ZIndex = 92
+	corner(cmdWin, 8)
+	stroke(cmdWin, Colors.Accent, 1.3)
+
+	local cmdInput = Instance.new("TextBox", cmdWin)
+	cmdInput.Size = UDim2.new(1, -20, 0, 30)
+	cmdInput.Position = UDim2.fromOffset(10, 10)
+	cmdInput.BackgroundColor3 = Colors.ElementBg
+	cmdInput.TextColor3 = Colors.TextMain
+	cmdInput.PlaceholderText = "Befehl: ws 40 | jp 80 | fov 90 | tp <name> | orbit | nofog | disarm | help"
+	cmdInput.PlaceholderColor3 = Colors.TextMuted
+	cmdInput.Font = Enum.Font.Code
+	cmdInput.TextSize = 12
+	cmdInput.Text = ""
+	cmdInput.ClearTextOnFocus = false
+	cmdInput.ZIndex = 93
+	corner(cmdInput, 5)
+
+	local cmdHint = Instance.new("TextLabel", cmdWin)
+	cmdHint.Size = UDim2.new(1, -20, 0, 20)
+	cmdHint.Position = UDim2.fromOffset(10, 46)
+	cmdHint.BackgroundTransparency = 1
+	cmdHint.Font = Enum.Font.Gotham
+	cmdHint.TextSize = 10
+	cmdHint.TextColor3 = Colors.TextMuted
+	cmdHint.TextXAlignment = Enum.TextXAlignment.Left
+	cmdHint.Text = "Enter = Ausfuehren   |   Esc = Schliessen   |   Shortcut: Strg+Shift+K"
+	cmdHint.ZIndex = 93
+
+	local function executeCommand(raw)
+		local line = (raw or ""):gsub("^%s+", ""):gsub("%s+$", "")
+		if line == "" then return end
+		local parts = {}
+		for token in line:gmatch("%S+") do table.insert(parts, token) end
+		local cmd = string.lower(parts[1] or "")
+		local arg = parts[2]
+		if cmd == "ws" or cmd == "speed" then
+			local v = tonumber(arg)
+			if v then Env.SetMovement("WalkSpeed", v) Notify("Command", "WalkSpeed -> " .. tostring(State.WalkSpeed), "Success")
+			else Notify("Command", "Nutzung: ws <zahl>", "Warn") end
+		elseif cmd == "jp" or cmd == "jump" then
+			local v = tonumber(arg)
+			if v then Env.SetMovement("JumpPower", v) Notify("Command", "JumpPower -> " .. tostring(State.JumpPower), "Success")
+			else Notify("Command", "Nutzung: jp <zahl>", "Warn") end
+		elseif cmd == "fov" then
+			local v = tonumber(arg)
+			if v and camera then
+				State.BaseFOV = math.clamp(v, 1, 120)
+				Env.FOVTouched = true
+				camera.FieldOfView = State.BaseFOV
+				Env.SyncSliderVisual("Base FOV", State.BaseFOV, "Settings")
+				Notify("Command", "FOV -> " .. tostring(State.BaseFOV), "Success")
+			else Notify("Command", "Nutzung: fov <1-120>", "Warn") end
+		elseif cmd == "tp" then
+			local q = string.lower(table.concat(parts, " ", 2))
+			if q == "" then Notify("Command", "Nutzung: tp <spielername>", "Warn") return end
+			for _, plr in ipairs(Svc.Players:GetPlayers()) do
+				if plr ~= player and (string.find(string.lower(plr.Name), q, 1, true) or string.find(string.lower(plr.DisplayName), q, 1, true)) then
+					local r = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+					if r and Env.CachedRoot then
+						local cf = r.CFrame * CFrame.new(0, 0, 4)
+						Env.CachedRoot.CFrame = cf
+						Env.MarkUserTeleport(cf)
+						Notify("Command", "Teleportiert zu " .. plr.DisplayName, "Success")
+						return
+					end
+				end
+			end
+			Notify("Command", "Spieler nicht gefunden: " .. q, "Warn")
+		elseif cmd == "orbit" then
+			local nextOn = arg == "on" or (arg ~= "off" and not X.OrbitOn)
+			if X.SetOrbit then X.SetOrbit(nextOn) Env.SyncToggleVisual("Orbit Camera (360°)", nextOn) end
+			Notify("Command", "Orbit Camera: " .. (nextOn and "AN" or "AUS"), "Info")
+		elseif cmd == "nofog" then
+			local nextOn = arg == "on" or (arg ~= "off" and not X.NoFog)
+			applyNoFog(nextOn)
+			Env.SyncToggleVisual("Remove Fog & Atmosphere (Local)", nextOn)
+			Notify("Command", "NoFog: " .. (nextOn and "AN" or "AUS"), "Info")
+		elseif cmd == "safemode" then
+			local nextOn = arg == "on" or (arg ~= "off" and not State.SafeMode)
+			Env.EnforceSafeMode(nextOn)
+		elseif cmd == "disarm" then
+			Env.DisarmAllFeatures()
+		elseif cmd == "reset" then
+			Env.ResetMovement()
+			Notify("Command", "Bewegung zurueckgesetzt.", "Info")
+		elseif cmd == "help" then
+			Env.TryShowText("Command Bar Befehle", "ws <zahl> - WalkSpeed setzen\njp <zahl> - JumpPower setzen\nfov <zahl> - Kamera-FOV setzen\ntp <name> - Zu Spieler teleportieren\norbit [on/off] - Orbit-Kamera umschalten\nnofog [on/off] - Nebel entfernen\nsafemode [on/off] - Safe Mode umschalten\ndisarm - Alle Features deaktivieren\nreset - Bewegung zuruecksetzen")
+		else
+			Notify("Command", "Unbekannter Befehl: " .. cmd .. " (tippe 'help')", "Warn")
+		end
+	end
+
+	cmdInput.FocusLost:Connect(function(enterPressed)
+		if enterPressed then
+			executeCommand(cmdInput.Text)
+			cmdInput.Text = ""
+			cmdWin.Visible = false
+		end
+	end)
+
+	local function openCommandBar()
+		if Env.IsHUDHidden() then return end
+		cmdWin.Visible = not cmdWin.Visible
+		if cmdWin.Visible then
+			cmdInput.Text = ""
+			cmdInput:CaptureFocus()
+		end
+	end
+
+	TrackConn(Svc.UIS.InputBegan:Connect(function(input, gp)
+		if not State.Running then return end
+		if input.KeyCode == Enum.KeyCode.Escape and cmdWin.Visible then
+			cmdWin.Visible = false
+			return
+		end
+		if not gp and input.KeyCode == Enum.KeyCode.K and Svc.UIS:IsKeyDown(Enum.KeyCode.LeftControl) and Svc.UIS:IsKeyDown(Enum.KeyCode.LeftShift) then
+			openCommandBar()
+		end
+	end))
+
+	-- Dashboard controls for V57.2 Workflow & Conflict Guard
+	local CatTools = CreateCategory("S", "Tools")
+	local SubDash = CatTools:AddSubTab("C", "Dashboard")
+	local gV572 = SubDash:AddGroupbox("Right", "*", "V57.2 Workflow & Komfort")
+	gV572:Toggle("Favorites Quickbar", false, function(s)
+		X.FavBarVisible = s
+		refreshFavoritesQuickBar()
+	end, {Gear = true})
+	gV572:FullButton("Command Bar oeffnen [Strg+Shift+K]", openCommandBar)
+	gV572:Toggle("Feature-Konflikt-Guard", true, function(s) X.ConflictGuard = s end, {Gear = false, KeepOnDisarm = true, Info = "Loest Konflikte wie Fly+ZeroG oder FreeCam+Orbit automatisch auf."})
+	local initModeIdx = (GP.Exec and GP.Exec.GetChecksumMode() == "reject") and 2 or ((GP.Exec and GP.Exec.GetChecksumMode() == "off") and 3 or 1)
+	gV572:Dropdown("Checksum-Pruefung", {"warn", "reject", "off"}, initModeIdx, function(v)
+		local persistOk = true
+		if GP.Exec and GP.Exec.SetChecksumMode then
+			_, persistOk = GP.Exec.SetChecksumMode(v, true)
+		end
+		local extra = (v == "off") and " — Checksums geloescht (neu berechnen wenn Mode wieder aktiv)" or ""
+		if not persistOk then extra = extra .. " [Speichern in settings.json fehlgeschlagen]" end
+		Notify("Checksums", "Pruefmodus: " .. tostring(v) .. extra, persistOk and "Info" or "Warn")
+	end)
+	gV572:FullButton("Profil-Checksums neu berechnen", function()
+		if not GP.Exec or not GP.Exec.RecomputeProfileChecksums then return end
+		GP.Exec.RecomputeProfileChecksums(function(okCnt, failCnt, status)
+			if status == "checksum_off" then
+				Notify("Checksums", "Checksum-Pruefung ist 'off' - bitte erst auf 'warn' oder 'reject' stellen.", "Warn")
+				return
+			end
+			Notify("Checksums", string.format("%d aktualisiert, %d fehlgeschlagen.", okCnt, failCnt), failCnt > 0 and "Warn" or "Success")
+		end)
+	end)
+	if GP.Exec and GP.Exec.LastChecksumMismatch and UI.ConfirmDialog then
+		task.delay(1.8, function()
+			if not State.Running or not GP.Exec.LastChecksumMismatch then return end
+			UI.ConfirmDialog(
+				"Checksum-Recovery",
+				"Profil-Checksum fehlgeschlagen (" .. tostring(GP.Exec.LastChecksumMismatch) .. "). Auf 'warn' wechseln und Checksums neu berechnen?",
+				function()
+					GP.Exec.LastChecksumMismatch = nil
+					GP.Exec.SetChecksumMode("warn", true)
+					GP.Exec.RecomputeProfileChecksums(function(okCnt)
+						Notify("Checksum-Recovery", "Modus 'warn' aktiv, " .. tostring(okCnt) .. " Checksums neu berechnet.", "Success")
+					end)
+				end
+			)
+		end)
+	end
+
+	-- Feature Conflict Guard Listener
+	TrackConn(Env.OnWidgetChanged(function(w)
+		if not X.ConflictGuard or not w or w.Kind ~= "toggle" or not w.Get then return end
+		local ok, val = pcall(w.Get)
+		if not ok or val ~= true then return end
+		local lbl = w.Label
+		if lbl == "Flight Mode" and State.ZeroG then
+			State.ZeroG = false
+			GP.updateZeroG()
+			Env.SyncToggleVisual("Zero Gravity", false)
+			Notify("Konflikt-Guard", "Zero Gravity wurde fuer Flight Mode deaktiviert.", "Info")
+		elseif lbl == "FreeCam" and X.OrbitOn then
+			if X.SetOrbit then X.SetOrbit(false) Env.SyncToggleVisual("Orbit Camera (360°)", false) end
+			Notify("Konflikt-Guard", "Orbit Camera wurde fuer FreeCam deaktiviert.", "Info")
+		end
+	end))
+
+	-- Heartbeat & RenderStepped loops for V57.2
+	TrackConn(Env.OnHeartbeat("V572Expansion", function(dt)
+		if not State.Running then return end
+		if X.LockTime and math.abs(Svc.Lighting.ClockTime - X.LockedClockTime) > 0.05 then
+			Svc.Lighting.ClockTime = X.LockedClockTime
+		end
+		if X.TrailOn then ensureTrail() end
+		if X.TargetBeamOn then updateTargetBeam() end
+		if X.PromptESP then
+			X.PromptScanClock += dt
+			if X.PromptScanClock >= 0.45 then
+				X.PromptScanClock = 0
+				updatePromptESP()
+			end
+		end
+		if X.SafeFallOn and Env.CachedRoot and Env.CachedRoot.Parent then
+			local vel = Env.CachedRoot.AssemblyLinearVelocity
+			if vel.Y < -X.SafeFallMaxSpeed then
+				Env.CachedRoot.AssemblyLinearVelocity = Vector3.new(vel.X, -X.SafeFallMaxSpeed, vel.Z)
+			end
+		end
+		if favBar and favBar.Parent then
+			favBar.Visible = X.FavBarVisible and not Env.IsHUDHidden()
+		end
+	end, 0.15, 0.05))
+
+	TrackConn(Svc.Run.RenderStepped:Connect(function(dt)
+		if not State.Running or not X.OrbitOn or not camera then return end
+		local targetRoot = (X.OrbitTarget == "Selected Target") and getTargetRoot() or Env.CachedRoot
+		if not targetRoot or not targetRoot.Parent then return end
+		X.OrbitAngle += dt * X.OrbitSpeed
+		local center = targetRoot.Position
+		local camPos = center + Vector3.new(math.cos(X.OrbitAngle) * X.OrbitRadius, X.OrbitHeight, math.sin(X.OrbitAngle) * X.OrbitRadius)
+		camera.CameraType = Enum.CameraType.Scriptable
+		camera.CFrame = CFrame.lookAt(camPos, center + Vector3.new(0, 1.5, 0))
+	end))
+
+	Env.V572Cleanup = function()
+		if X.NoFog then applyNoFog(false) end
+		if X.BloomInst then X.BloomInst:Destroy() X.BloomInst = nil end
+		if X.DofInst then X.DofInst:Destroy() X.DofInst = nil end
+		clearTrail()
+		clearPromptESP()
+		clearTargetBeam()
+		clearFinderHighlights()
+		if X.OrbitOn and X.SetOrbit then X.SetOrbit(false) end
+		if favBar and favBar.Parent then favBar:Destroy() end
+		if cmdWin and cmdWin.Parent then cmdWin:Destroy() end
+	end
+end
+
 local function loadModule(pathParts)
 	local modKey = table.concat(pathParts, "/")
 	if __BUNDLE_MODULES and type(__BUNDLE_MODULES[modKey]) == "function" then
@@ -23059,6 +24160,7 @@ loadModule({"features", "extras", "v39_v40"})
 loadModule({"features", "extras", "v41_v42"})
 loadModule({"features", "v52_suite"})
 loadModule({"ui","keyboard_list"})
+loadModule({"features", "v57_2_expansion"})
 
 -- 5. Runtime Engines, Loops, Input & Autoload
 loadModule({"features", "runtime_loop"})
