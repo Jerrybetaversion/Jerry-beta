@@ -1,23 +1,14 @@
 --!strict
--- GamePro V60 | PC | Strg+K öffnet die Befehlssuche
--- 22 Hauptmodule, optionale Migration und Studio-Werkzeuge in einer Datei.
--- InstallMovement initialisiert Ortslimits und Bewegungszustände auch für Tests.
--- Route bleibt bis zum Start einer Wiedergabe nil. StopRoute beendet die Wiedergabe.
--- ui/widgets stellt Notify und LocalText bereit. Vor dem UI-Start sind beide optional.
--- Frühere Dateipfade und Importformate bleiben als Leseschnittstellen erhalten.
-
--- Die Studio-Modellversion ist eine Alternative zu dieser Datei.
--- Serverprofile und Testaktionen benötigen den optionalen Serveradapter.
--- F2: Listen-Menue (GamePro List UI). Strg+L: Tastaturliste. Strg+K: Suche. M2/M3: rechte und mittlere Maustaste.
--- Rechte Strg-Taste oder rechte Umschalt-Taste: Menue. Ende: Zuruecksetzen. Entf: Beenden.
--- Optionale Dateifunktionen und Auto-Rejoin werden nur bei verfügbarer Schnittstelle angeboten.
--- Ausgabe: GamePro V60. Profilversion 7 liest auch die Versionen 2 bis 6 (automatische Migration aus GamePro_v45 nach GamePro/profiles).
--- Hinweis: Dieses Dev-Tool nutzt bewusst sichtbare GamePro*-Instanznamen in workspace, Lighting und PlayerGui und vieles mehr.
---      Anti-Cheat-Evasion durch Verschleierung/Randomisierung wird noch gemacht.
--- Animationen benoetigen passende Rig-Typen und Asset-Berechtigungen.
--- Animationen, Bewegungswerte und Teleports get im spiel.
--- Kein LocalScript kann Serverrechte oder persistente Serverdaten erzeugen.
--- Der Loader zeigt echte Initialisierungsphasen, keinen Download-Fortschritt.
+-- GamePro 60.1.0 | PC | Luau | Ein-Datei-Version für eigene bzw. autorisierte Roblox-Projekte
+-- Als LocalScript auf dem Client einsetzen, z. B. unter StarterPlayerScripts.
+-- F2 öffnet die Liste, Strg+L die Tastaturliste und Strg+K die Suche.
+-- Rechte Strg- oder Umschalttaste öffnet das Menü. Ende setzt zurück, Entf beendet die Sitzung.
+-- F3 öffnet den Schnellzugriff, F4 die Leistungsanzeige.
+-- Profilformat 7 mit Leseunterstützung für ältere Profile. Die bisherigen Pfade bleiben erhalten.
+-- Ohne Dateischnittstelle bleiben Änderungen in der Sitzung. JSON oder Profilcode manuell exportieren.
+-- Serverprofile und Testaktionen benötigen den optionalen Serveradapter. Lokale Änderungen können
+-- vom Server zurückgesetzt werden. Animationen benötigen ein passendes Rig und Asset-Berechtigungen.
+-- Eine Übersicht der Korrekturen steht am Dateiende.
 
 -- Luau Type Annotations (Core Structures)
 type DiagnosticEntry = { Label: string, Error: string, Time: string }
@@ -52,7 +43,7 @@ type HudRegistry = { [GuiObject]: boolean }
 
 local Version = {
 	Major = 60,
-	Minor = 0,
+	Minor = 1,
 	Patch = 0,
 	Name = "GamePro",
 	Platform = "PC",
@@ -71,7 +62,7 @@ local Startup = {
 	ShowLoader = true,
 	ReducedMotion = false,
 	Title = string.upper(Version.Title),
-	Subtitle = "CONTROL CENTER / EXECUTOR " .. Version.Tag,
+	Subtitle = "CONTROL CENTER / " .. Version.Full,
 	Accent = Color3.fromRGB(105, 160, 255),
 	Background = Color3.fromRGB(8, 10, 17),
 	SoundId = "", -- optional: rbxassetid://<ID>; leer = stumm
@@ -95,8 +86,13 @@ local Svc = {
 	TP = game:GetService("TeleportService"),
 }
 
-local player = Svc.Players.LocalPlayer or Svc.Players.PlayerAdded:Wait()
--- All-in-One Executor Edition: Startet direkt ohne Studio- oder Server-Freigabe.
+assert(Svc.Run:IsClient(), "[GamePro] Als LocalScript auf dem Client starten.")
+local player = Svc.Players.LocalPlayer
+while not player do
+	Svc.Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+	player = Svc.Players.LocalPlayer
+end
+-- Optionale lokale Schnittstellen. Alle Grundfunktionen unterstützen den Sitzungsmodus.
 local Exec = {}
 do
 	local function getFn(name)
@@ -182,7 +178,7 @@ do
 	end
 
 	function Exec.EnsureFolder()
-		if not Exec.HasFS then
+		if not Exec.HasFS or Exec.TestIsolationActive then
 			return false
 		end
 		ensureDir(Exec.Folder)
@@ -257,40 +253,70 @@ do
 		return removed
 	end
 
+	-- Beide Dialoge ändern dieselbe Datei. Fremde Felder und ältere Einstellungen erhalten.
+	function Exec.ReadSettings(fs)
+		local path = fs.SettingsFile or ((fs.RootFolder or "GamePro") .. "/settings.json")
+		local raw, status = Exec.ReadChecked(fs, path)
+		if status ~= "OK" then
+			return nil, status
+		end
+		if type(raw) ~= "string" or #raw > 65536 or not raw:match("^%s*{") then
+			return nil, "invalid_settings"
+		end
+		local ok, obj = pcall(Svc.Http.JSONDecode, Svc.Http, raw)
+		if not ok or type(obj) ~= "table" or (obj.schemaVersion ~= nil and obj.schemaVersion ~= 1) then
+			return nil, "invalid_settings"
+		end
+		return obj, "OK"
+	end
+
+	local settingsBusy = setmetatable({}, { __mode = "k" })
+	function Exec.UpdateSettings(fs, changes)
+		if not fs or not fs.HasFS then
+			return false, "no_fs"
+		end
+		if fs == Exec and Exec.TestIsolationActive then
+			return false, "blocked_during_tests"
+		end
+		if settingsBusy[fs] then
+			return false, "busy"
+		end
+		settingsBusy[fs] = true
+		local ok, saved, why = pcall(function()
+			local obj, status = Exec.ReadSettings(fs)
+			if not obj then
+				if status ~= "NOT_FOUND" and status ~= "EMPTY_FILE" then
+					return false, status
+				end
+				obj = {}
+			end
+			for key, value in pairs(changes) do
+				obj[key] = value
+			end
+			obj.schemaVersion, obj.Version = 1, Version.SemVer
+			local data = Svc.Http:JSONEncode(obj)
+			if #data > 65536 then
+				return false, "settings_too_large"
+			end
+			local path = fs.SettingsFile or ((fs.RootFolder or "GamePro") .. "/settings.json")
+			return Exec.WriteVerified(fs, path, data)
+		end)
+		settingsBusy[fs] = nil
+		if not ok then
+			return false, tostring(saved)
+		end
+		return saved, why
+	end
+
 	function Exec.SetChecksumMode(mode, persist)
 		local normalized = (mode == false or mode == "off") and "off" or (mode == "reject" and "reject" or "warn")
 		Exec.VerifyChecksumsMode = normalized
-		if normalized == "off" then
-			Exec.ClearProfileChecksums()
+		-- Abschalten löscht keine vorhandenen Prüfsummen. Geänderte Dateien werden separat behandelt.
+		local saved = true
+		if persist ~= false and Exec.HasFS then
+			saved = Exec.UpdateSettings(Exec, { VerifyChecksums = normalized })
 		end
-		local persistOk = true
-		if persist ~= false and Exec.HasFS and not Exec.TestIsolationActive then
-			persistOk = false
-			local okE, payload = pcall(function()
-				return Svc.Http:JSONEncode({ VerifyChecksums = normalized, Version = Version.SemVer })
-			end)
-			if okE and type(payload) == "string" then
-				local okSave, saved = pcall(Exec.SaveFile, Exec.SettingsFile, payload, { skipRateLimit = true })
-				persistOk = okSave and saved == true
-			end
-		end
-		return normalized, persistOk
-	end
-
-	-- Load persisted VerifyChecksums mode from settings.json if available
-	if Exec.HasFS and type(Exec.readfile) == "function" then
-		pcall(function()
-			if type(Exec.isfile) == "function" and not Exec.isfile(Exec.SettingsFile) then
-				return
-			end
-			local raw = Exec.readfile(Exec.SettingsFile)
-			if type(raw) == "string" and #raw > 0 then
-				local decoded = Svc.Http:JSONDecode(raw)
-				if type(decoded) == "table" and decoded.VerifyChecksums ~= nil then
-					Exec.VerifyChecksumsMode = decoded.VerifyChecksums
-				end
-			end
-		end)
+		return normalized, saved
 	end
 
 	function Exec.SaveFile(path, content, opts)
@@ -299,7 +325,7 @@ do
 			Exec.BlockedLiveWriteCount = (Exec.BlockedLiveWriteCount or 0) + 1
 			return false, "blocked_during_tests"
 		end
-		if not Exec.HasFS or type(content) ~= "string" then
+		if not Exec.HasFS or type(path) ~= "string" or path == "" or type(content) ~= "string" then
 			return false, "invalid_args"
 		end
 		local skipRateLimit = type(opts) == "table" and opts.skipRateLimit == true
@@ -329,7 +355,10 @@ do
 			if not isInternal then
 				Exec.WriteCount = (Exec.WriteCount or 0) + 1
 			end
-			if coveredJson and checksumEnabled then
+			if coveredJson and not checksumEnabled then
+				-- Nur die veraltete Begleitdatei des tatsächlich geänderten Profils entfernen.
+				deleteIfExists(path .. ".sha256")
+			elseif coveredJson and checksumEnabled then
 				local shaPath = path .. ".sha256"
 				if #content > maxBytes then
 					local removed = deleteIfExists(shaPath)
@@ -490,12 +519,12 @@ do
 
 	local function appendUnlocked(path, line, fsOverride)
 		local fs = fsOverride or Exec
-		if not fs or not fs.HasFS or type(path) ~= "string" or type(line) ~= "string" then
-			return false, "invalid_args"
-		end
 		if fs == Exec and Exec.TestIsolationActive then
 			Exec.BlockedLiveWriteCount = (Exec.BlockedLiveWriteCount or 0) + 1
 			return false, "blocked_during_tests"
+		end
+		if not fs or not fs.HasFS or type(path) ~= "string" or type(line) ~= "string" then
+			return false, "invalid_args"
 		end
 		local prev, st = fs.LoadFile(path)
 		if st ~= "OK" and st ~= "NOT_FOUND" and st ~= "EMPTY_FILE" then
@@ -607,17 +636,29 @@ do
 			return true
 		end
 		local expected, st = fs.LoadFile(path .. ".sha256")
-		if st ~= "OK" or type(expected) ~= "string" then
-			return true
+		if st == "NOT_FOUND" then
+			return true, "LEGACY_NO_CHECKSUM"
 		end
-		expected = expected:gsub("%s+", "")
-		if #expected ~= 64 then
-			return true
+		if st ~= "OK" or type(expected) ~= "string" then
+			if mode == "reject" then
+				return false, "CHECKSUM_MISMATCH"
+			end
+			warn("GamePro: Prüfsumme nicht lesbar für " .. path)
+			return true, "CHECKSUM_WARNED"
+		end
+		expected = expected:match("^%s*(.-)%s*$"):lower()
+		if #expected ~= 64 or not expected:match("^%x+$") then
+			if mode == "reject" then
+				return false, "CHECKSUM_MISMATCH"
+			end
+			warn("GamePro: ungültige Prüfsummendatei für " .. path)
+			return true, "CHECKSUM_WARNED"
 		end
 		local ok, actual = pcall(Exec.ProfileDigest, content)
 		if not ok or type(actual) ~= "string" then
 			warn("GamePro: checksum verification failed to compute")
-			return true
+			if mode == "reject" then return false, "CHECKSUM_MISMATCH" end
+			return true, "CHECKSUM_WARNED"
 		end
 		if actual ~= expected then
 			if mode == "reject" then
@@ -660,7 +701,9 @@ do
 				return nil, errCode or "CHECKSUM_MISMATCH"
 			end
 			if errCode == "CHECKSUM_WARNED" then
-				return data, "CHECKSUM_WARNED"
+				Exec.LastChecksumWarning = path
+				-- Die Warnung ist bereits ausgegeben. Leser erwarten für nutzbare Daten "OK".
+				return data, "OK", errCode
 			end
 		end
 		return data, "OK"
@@ -707,8 +750,8 @@ do
 		if not written then
 			return false, writeReason or "write_failed"
 		end
-		local okRead, readBack, status = pcall(fs.LoadFile, path)
-		if not okRead then
+		local okRead, readBack, status, notice = pcall(fs.LoadFile, path)
+		if not okRead or status == "READ_FAILED" then
 			return false, "readback_failed"
 		end
 		if status ~= "OK" and status ~= "CHECKSUM_WARNED" then
@@ -717,7 +760,7 @@ do
 		if readBack ~= data then
 			return false, "content_mismatch"
 		end
-		return true, if status == "CHECKSUM_WARNED" then status else "ok"
+		return true, if status == "CHECKSUM_WARNED" or notice == "CHECKSUM_WARNED" then "CHECKSUM_WARNED" else "ok"
 	end
 
 	-- Bug 20 Fix: Isolierte Mock-FS-Fabrik fuer Selbsttests (veraendert niemals globales GP.Exec)
@@ -741,6 +784,7 @@ do
 			SessionsFolder = opts.SessionsFolder or Exec.SessionsFolder,
 			UnsavedFolder = opts.UnsavedFolder or Exec.UnsavedFolder,
 			LastGoodFolder = opts.LastGoodFolder or Exec.LastGoodFolder,
+			SettingsFile = opts.SettingsFile or ((opts.RootFolder or Exec.RootFolder) .. "/settings.json"),
 			ProfileFile = opts.ProfileFile or Exec.ProfileFile,
 			ProfileIndexFile = opts.ProfileIndexFile or Exec.ProfileIndexFile,
 			ProfileIndexBackupFile = opts.ProfileIndexBackupFile or Exec.ProfileIndexBackupFile,
@@ -864,10 +908,18 @@ do
 		return mock
 	end
 
+	-- Erst jetzt sind die zentralen Lesefunktionen verfügbar. Noch vor dem Profilindex laden.
+	if Exec.HasFS then
+		local settings = Exec.ReadSettings(Exec)
+		if settings and settings.VerifyChecksums ~= nil then
+			Exec.SetChecksumMode(settings.VerifyChecksums, false)
+		end
+	end
+
 	function Exec.Copy(text)
 		if type(Exec.setclipboard) == "function" and type(text) == "string" then
-			local ok = pcall(Exec.setclipboard, text)
-			return ok == true
+			local ok, result = pcall(Exec.setclipboard, text)
+			return ok and result ~= false
 		end
 		return false
 	end
@@ -886,8 +938,9 @@ do
 			local okTest = pcall(function()
 				local probe = Instance.new("Folder")
 				probe.Name = "_GPProbe"
-				probe.Parent = cg
+				local assigned = pcall(function() probe.Parent = cg end)
 				probe:Destroy()
+				assert(assigned)
 			end)
 			if okTest then
 				return cg
@@ -1275,6 +1328,7 @@ local Env: { [string]: any } = {
 		},
 	},
 	Lang = "DE",
+	LanguageViews = {},
 	ImplementedFeatures = {
 		Fly = "local",
 		Noclip = "local",
@@ -2844,7 +2898,8 @@ function Runtime.InstallMovement(Env, State)
 				value = math.min(value, Env.PlaceSettings.SpeedLimit)
 			end
 			value = math.clamp(value, 0, State.SafeMode and (speed and 32 or 75) or 500)
-			local touched = value ~= base
+			-- Werte innerhalb einer halben Zehntelstufe gelten als Spielstandard.
+			local touched = math.abs(value - base) > 0.05 + 1e-6
 			if speed then
 				State.FastRun, State.SpeedMultiplierEnabled = false, false
 				Env.WalkSpeedTouched = touched
@@ -5175,6 +5230,9 @@ local function CleanupAll()
 		{
 			"Extensions",
 			function()
+				if Env.FlushWaypoints then
+					Runtime.Safe("Wegpunkte speichern", Env.FlushWaypoints)
+				end
 				if Env.FlushESPSession then
 					Runtime.Safe("Flush ESP session", Env.FlushESPSession)
 				end
@@ -6095,6 +6153,11 @@ __BUNDLE_MODULES["ui/setup"] = function(GP: GameProContext)
 		shutdownSignal.Name = "GameProShutdown"
 		shutdownSignal.Parent = UI.gui
 		TrackConn(shutdownSignal.Event:Connect(CleanupAll))
+		TrackConn(UI.gui.Destroying:Connect(function()
+			if State.Running and not Env.CleaningUp then
+				CleanupAll()
+			end
+		end))
 
 		-- V60 loader: phases, skip, optional sound and a watchdog, no fake download.
 		if Startup.ShowLoader then
@@ -7915,8 +7978,18 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 		end
 		obj.Text = if entry then entry[if Env.Lang == "EN" then 2 else 1] else key
 	end
-	function Env.SetLanguage(lang: string)
-		Env.Lang = if lang == "EN" then "EN" else "DE"
+	function Env.SetLanguage(lang: string, silent: boolean?)
+		local previous = Env.Lang
+		Env.Lang = if lang == "EN" or lang == "FR" or lang == "ES" then lang else "DE"
+		for _, update in ipairs(Env.LanguageViews) do
+			update(Env.Lang, true)
+		end
+		if not silent and previous ~= Env.Lang and not Env.ImportBusy and not Env._testsRunning and Exec.HasFS then
+			local ok, why = Exec.UpdateSettings(Exec, { language = Env.Lang })
+			if not ok then
+				warn("[GamePro] Sprache konnte nicht gespeichert werden (" .. tostring(why) .. ")")
+			end
+		end
 		for obj, key in pairs(Env.TranslatedLabels) do
 			if obj.Parent then
 				Env.BindLabel(obj, key)
@@ -8785,6 +8858,8 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 			Scope = parent.Name,
 			Options = options,
 			Disabled = not enabled,
+			GlobalSetting = labelText == "Startprofil-Modus" or labelText == "Checksum-Pruefung"
+				or labelText == "Language" or labelText == "Language (i18n)" or labelText == "UI Language / Sprache",
 		}
 		RegisterConfigWidget(Env.AllDropdownsMap, (parent.Name or "Box") .. "_" .. labelText, ddObj)
 		return setOptionByValue
@@ -11826,6 +11901,7 @@ __BUNDLE_MODULES["features/player"] = function(GP: GameProContext)
 			end
 			wp.Label:Destroy()
 			if not silent then
+				Env.PointsDirty = true
 				Env.RefreshPoints()
 			end
 		end
@@ -11857,6 +11933,7 @@ __BUNDLE_MODULES["features/player"] = function(GP: GameProContext)
 			end
 			table.insert(Env.Waypoints, wp)
 			if not silent then
+				Env.PointsDirty = true
 				Env.RefreshPoints()
 			end
 			return wp
@@ -15204,8 +15281,8 @@ __BUNDLE_MODULES["features/extras/utilities"] = function(GP: GameProContext)
 					return nil, "Das Set gehört zu einem anderen Place."
 				end
 				local points = data.points
-				if type(points) ~= "table" or (not allowEmpty and #points < 1) or #points > 200 then
-					return nil, "1 bis 200 Wegpunkte erforderlich."
+				if type(points) ~= "table" or (not allowEmpty and #points < 1) or #points > 256 then
+					return nil, "Maximal 256 Wegpunkte. Für den Import mindestens einen Punkt angeben."
 				end
 				for index in pairs(points) do
 					if type(index) ~= "number" or index < 1 or index > #points or index % 1 ~= 0 then
@@ -15262,7 +15339,7 @@ __BUNDLE_MODULES["features/extras/utilities"] = function(GP: GameProContext)
 			end
 			Env.PointSnapshot = currentSet
 			Env.ParsePoints = parseSet
-			function Env.ReplacePoints(parsed)
+			function Env.ReplacePoints(parsed, passive)
 				Env.StopRoute()
 				local old, slots = Env.Waypoints, table.clone(Env.PointSlots)
 				Env.Waypoints = {}
@@ -15289,7 +15366,10 @@ __BUNDLE_MODULES["features/extras/utilities"] = function(GP: GameProContext)
 					wp.Label:Destroy()
 				end
 				P.ConfirmUntil = 0
-				Env.UserProfileTouched = true
+				if not passive then
+					Env.UserProfileTouched = true
+					Env.PointsDirty = true
+				end
 				Env.RefreshPoints()
 			end
 			transfer:FullButton("Set exportieren", function()
@@ -15298,7 +15378,7 @@ __BUNDLE_MODULES["features/extras/utilities"] = function(GP: GameProContext)
 					return Svc.Http:JSONEncode(data)
 				end)
 				if not ok or #raw > 131072 or not parseSet(data) then
-					Notify("Wegpunkte", "Export benötigt 1–200 gültige Punkte und höchstens 128 KiB.", "Warn")
+					Notify("Wegpunkte", "Export benötigt 1–256 gültige Punkte und höchstens 128 KiB.", "Warn")
 					return
 				end
 				box.Text = raw
@@ -18870,7 +18950,9 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 				snapshot.Sliders[k] = sObj.Get()
 			end
 			for k, dObj in pairs(Env.AllDropdownsMap) do
-				snapshot.Dropdowns[k] = dObj.Get()
+				if not dObj.GlobalSetting then
+					snapshot.Dropdowns[k] = dObj.Get()
+				end
 			end
 			for k, item in pairs(Env.AllColorsMap) do
 				local col = item.Get()
@@ -19014,6 +19096,7 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 				end
 				return overlay(now, data.Changes, 0)
 			end
+			Env.ProfileValuesEqual = equal
 			function Env.ProfileBaseline(raw)
 				local ok, value = pcall(function()
 					return Svc.Http:JSONDecode(raw or SerializeCurrentConfig())
@@ -19206,7 +19289,7 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 					end
 					local item = Runtime.ResolveWidget(map, key, version)
 					-- Older versions have some retired options. Never reset a profile using only unknown keys.
-					if not item then
+					if not item or item.GlobalSetting then
 						continue
 					end
 					if values[item] ~= nil then
@@ -19288,15 +19371,25 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 			return { entries = plan, changes = changes, merge = merge }
 		end
 
+		Env.PlanWidgetChanges = planConfig
 		local function commit(data, plan)
 			local decoded, errors = data, 0
 			for _, entry in ipairs(plan.entries) do
 				local w, v = entry.widget, entry.value
+				if Env.ProfileTestFS and not w.IsFixture then
+					-- Vorhandene Bedienelemente nur vergleichen. Keine echten Aktionen im Test.
+					assert(w.Get() == v, "Test würde Live-Wert ändern: " .. w.ConfigKey)
+					continue
+				end
 				if w.Get() ~= v or w.Kind == "slider" and (w.Label == "WalkSpeed" or w.Label == "JumpPower") then
 					if not Env.SetChecked(w, v) then
 						error(w.ConfigKey)
 					end
 				end
+			end
+			if Env.ProfileTestFS then
+				-- Im Test sind Farben, Tasten, Kameras und Wegpunkte schreibgeschützt.
+				return
 			end
 			-- Colors are applied after the theme dropdown so custom colors win over presets.
 			for key, rgb in pairs(decoded.Colors or {}) do
@@ -19484,7 +19577,7 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 			end
 		end
 
-		local function prepare(raw, merge)
+		local function prepare(raw, merge, fullOnly)
 			if type(raw) ~= "string" or #raw == 0 or #raw > 262144 then
 				return nil, "Dateigroesse"
 			end
@@ -19495,7 +19588,7 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 				return nil, "JSON"
 			end
 			if type(data) == "table" and data.Format ~= nil then
-				if data.Format ~= "GameProDiff" then
+				if fullOnly or data.Format ~= "GameProDiff" then
 					return nil, "Unbekanntes Format"
 				end
 				local okDiff, expanded = pcall(Env.ExpandDiff, data)
@@ -19535,12 +19628,10 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 				Notify("Import abgebrochen", tostring(data), "Warn")
 				return false
 			end
-			Env.EndHolds()
-			if Env.StopRoute then
-				Env.StopRoute()
-			end
-			if Env.ExitBookmark then
-				Env.ExitBookmark()
+			if not Env.ProfileTestFS then
+				Env.EndHolds()
+				if Env.StopRoute then Env.StopRoute() end
+				if Env.ExitBookmark then Env.ExitBookmark() end
 			end
 			local saved, previous = pcall(SerializeCurrentConfig)
 			if not saved then
@@ -19553,9 +19644,9 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 				return false
 			end
 			Env.ImportBusy = true
-			local fs = GP.Exec
+			local fs = Env.ProfileTestFS or GP.Exec
 			if fs and fs.HasFS then
-				if not fs.SaveFile(fs.BackupFile, previous) or fs.LoadFile(fs.BackupFile) ~= previous then
+				if not Exec.WriteVerified(fs, fs.BackupFile, previous) then
 					Env.ImportBusy = false
 					Notify("Profil", "backup_last.json konnte nicht geprüft werden. Import abgebrochen.", "Warn")
 					return false
@@ -19567,13 +19658,13 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 			end
 			Env.ImportBackup = previous
 			Env.ProfileApplyGeneration += 1
-			if Env.ClearGuides then
-				Env.ClearGuides()
-			end
-			if Env.ResetWeather then
-				Env.ResetWeather()
-			end
-			local ok, reason = pcall(commit, data, plan)
+			local ok, reason = pcall(function()
+				if not Env.ProfileTestFS then
+					if Env.ClearGuides then Env.ClearGuides() end
+					if Env.ResetWeather then Env.ResetWeather() end
+				end
+				commit(data, plan)
+			end)
 			if ok and bundle then
 				ok, reason = pcall(bundle.apply)
 			end
@@ -20203,7 +20294,7 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 					rightTxt.Position = UDim2.new(0.55, 0, 0, 0)
 					rightTxt.BackgroundTransparency = 1
 					rightTxt.RichText = true
-					rightTxt.Text = string.format('Creator: <font color="#EE82A8">%s</font>', cfg.Creator)
+					rightTxt.Text = string.format('Creator: <font color="#EE82A8">%s</font>', tostring(cfg.Creator or player.DisplayName))
 					rightTxt.Font = Enum.Font.GothamMedium
 					rightTxt.TextSize = 10
 					rightTxt.TextColor3 = Colors.TextMain
@@ -20519,50 +20610,54 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 			end
 		end)
 
-		local b64chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+		local alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+		local decodeByte = {}
+		for i = 1, #alphabet do
+			decodeByte[alphabet:byte(i)] = i - 1
+		end
+		local function digit(n)
+			return alphabet:sub(n + 1, n + 1)
+		end
 		local function b64Encode(data)
-			return (
-				(data:gsub(".", function(x)
-					local r, b = "", x:byte()
-					for i = 8, 1, -1 do
-						r = r .. (b % 2 ^ i - b % 2 ^ (i - 1) > 0 and "1" or "0")
-					end
-					return r
-				end) .. "0000"):gsub("%d%d%d?%d?%d?%d?", function(x)
-					if #x < 6 then
-						return ""
-					end
-					local c = 0
-					for i = 1, 6 do
-						c = c + (x:sub(i, i) == "1" and 2 ^ (6 - i) or 0)
-					end
-					return b64chars:sub(c + 1, c + 1)
-				end) .. ({ "", "==", "=" })[#data % 3 + 1]
-			)
+			local out = table.create(math.ceil(#data / 3))
+			for pos = 1, #data, 3 do
+				local a, b, c = data:byte(pos, pos + 2)
+				local bits = a * 65536 + (b or 0) * 256 + (c or 0)
+				out[#out + 1] = digit(math.floor(bits / 262144))
+					.. digit(math.floor(bits / 4096) % 64)
+					.. (b and digit(math.floor(bits / 64) % 64) or "=")
+					.. (c and digit(bits % 64) or "=")
+			end
+			return table.concat(out)
 		end
 		local function b64Decode(data)
-			data = string.gsub(data, "[^" .. b64chars .. "=]", "")
-			return (
-				data:gsub(".", function(x)
-					if x == "=" then
-						return ""
+			assert(type(data) == "string" and #data <= 800000, "Base64-Länge")
+			data = data:gsub("%s", "")
+			local n = #data
+			assert(n % 4 == 0, "Base64-Länge")
+			local out = table.create(n / 4)
+			for pos = 1, n, 4 do
+				local x, y, z, w = data:byte(pos, pos + 3)
+				local a, b = decodeByte[x], decodeByte[y]
+				local c, d = decodeByte[z], decodeByte[w]
+				assert(a and b, "Base64-Zeichen")
+				local head = a * 4 + math.floor(b / 16)
+				if z == 61 then
+					assert(w == 61 and pos + 3 == n and b % 16 == 0, "Base64-Ende")
+					out[#out + 1] = string.char(head)
+				else
+					assert(c, "Base64-Zeichen")
+					local mid = (b % 16) * 16 + math.floor(c / 4)
+					if w == 61 then
+						assert(pos + 3 == n and c % 4 == 0, "Base64-Ende")
+						out[#out + 1] = string.char(head, mid)
+					else
+						assert(d, "Base64-Zeichen")
+						out[#out + 1] = string.char(head, mid, (c % 4) * 64 + d)
 					end
-					local r, f = "", (b64chars:find(x, 1, true) - 1)
-					for i = 6, 1, -1 do
-						r = r .. (f % 2 ^ i - f % 2 ^ (i - 1) > 0 and "1" or "0")
-					end
-					return r
-				end):gsub("%d%d%d?%d?%d?%d?%d?%d?", function(x)
-					if #x ~= 8 then
-						return ""
-					end
-					local c = 0
-					for i = 1, 8 do
-						c = c + (x:sub(i, i) == "1" and 2 ^ (8 - i) or 0)
-					end
-					return string.char(c)
-				end)
-			)
+				end
+			end
+			return table.concat(out)
 		end
 		Env.StyleEncode, Env.StyleDecode = b64Encode, b64Decode
 		-- GP60: literal runs or non-overlapping LZ references, followed by Base64.
@@ -20669,8 +20764,8 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 		})
 		gCfgRight:FullButton("Export Full Session JSON (Logs + Diag + State)", function()
 			local json = Env.ExportSessionJSON()
-			if json and newNameInput then
-				newNameInput.Text = json:sub(1, 2048)
+			if type(json) == "string" and newNameInput then
+				newNameInput.Text = json
 			end
 		end)
 		gCfgRight:FullButton("Export JSON to Input / Copy", function()
@@ -20685,7 +20780,15 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 			{
 				Text = "Export Share-Code",
 				OnClick = function()
-					local code = Env.PackProfile(SerializeCurrentConfig())
+					local ok, code = pcall(function()
+						local raw = SerializeCurrentConfig()
+						assert(#raw <= 262144)
+						return Env.PackProfile(raw)
+					end)
+					if not ok then
+						Notify("Configs", "Profil zu groß oder ungültig.", "Warn")
+						return
+					end
 					if newNameInput then
 						newNameInput.Text = code
 					end
@@ -21119,7 +21222,11 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 			if not src then
 				return nil, "not_found"
 			end
-			local baseName = tostring(src.Name or "profile"):gsub("_copy%d*$", "")
+			local baseName = tostring(src.Name or "profile"):gsub("_copy_?%d*$", ""):gsub("[^%w_ %-]", "_")
+			if baseName == "" or baseName:lower():match("^place_") or baseName:lower():match("^bak_")
+				or baseName:lower():match("^corrupt_") then
+				baseName = "profile"
+			end
 			local cand = baseName .. "_copy"
 			local suffix = 2
 			while not Env.ValidateProfileName(cand) do
@@ -21197,19 +21304,20 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 			local prevState = Env.ProfileSaveState
 			local prevSel = Env.SelectedConfigIdx
 			Env.ProfileSaveState = "loading"
-			local rawData = cfg.Data
+			local rawData, diskStatus = cfg.Data, nil
 			if type(rawData) ~= "string" or rawData == "" then
 				local fs = fsOverride or GP.Exec
 				if fs and fs.HasFS and Env.GetProfileFilePath then
 					local pPath = Env.GetProfileFilePath(cfg, fs)
 					local diskRaw, diskSt = fs.LoadFile(pPath)
+					diskStatus = diskSt
 					if diskSt == "OK" and type(diskRaw) == "string" and diskRaw ~= "" then
 						rawData = diskRaw
 						cfg.Data = diskRaw
 					end
 				end
 			end
-			if type(rawData) ~= "string" or rawData == "" then
+			if (type(rawData) ~= "string" or rawData == "") and diskStatus ~= "CHECKSUM_MISMATCH" then
 				Env.SelectedConfigIdx = prevSel
 				Env.ProfileSaveState = prevState or "saved"
 				return false, "missing_profile_data"
@@ -21218,19 +21326,18 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 			if fs == GP.Exec and fs.HasFS and not fs.TestIsolationActive and not Env.Testing then
 				local file = Env.GetProfileFilePath(cfg, fs)
 				local valid, decoded = pcall(Svc.Http.JSONDecode, Svc.Http, rawData)
-				local checksum = fs.LoadFile(file .. ".sha256")
-				local disk = fs.LoadFile(file)
-				local mismatch = rawData == disk
-					and type(checksum) == "string"
-					and checksum ~= ""
-					and checksum ~= Runtime.SHA256(rawData)
+				if not diskStatus then
+					local _, status = fs.LoadFile(file)
+					diskStatus = status
+				end
+				local mismatch = diskStatus == "CHECKSUM_MISMATCH"
 				if mismatch or not valid or type(decoded) ~= "table" then
 					local recovered = false
-					for gen = 0, 3 do
+					for gen = 0, 5 do
 						local bak = fs.LoadFile(Env.GetProfileBackupPath(file, fs, gen))
 						if type(bak) == "string" then
 							local good, data = pcall(Svc.Http.JSONDecode, Svc.Http, bak)
-							if good and Env.ValidateProfileStructure(data) then
+							if good and Env.ValidateProfileStructure(data) and prepare(bak, false) then
 								rawData = bak
 								recovered = true
 								break
@@ -21283,11 +21390,9 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 				end
 				raw = loadedRaw
 			end
-			-- 1. Profildaten vorab validieren
-			local okDec, dec = pcall(function()
-				return Svc.Http:JSONDecode(raw)
-			end)
-			if not okDec or type(dec) ~= "table" then
+			-- Beide Prüfungen vor Dateiänderungen. Ein Profil muss mindestens ein bekanntes Feld enthalten.
+			local plan, dec = prepare(raw, Env.ConfigMergeMode, true)
+			if not plan or type(dec) ~= "table" then
 				return false, "apply_failed"
 			end
 			if Env.ValidateProfileStructure and not Env.ValidateProfileStructure(dec) then
@@ -21671,8 +21776,8 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 			local bakPath = fs.ProfileIndexBackupFile
 				or ((fs.ProfilesFolder or "GamePro/profiles") .. "/index.bak.json")
 			local raw, st = Exec.ReadChecked(fs, idxPath)
-			if st == "READ_FAILED" then
-				return false, "READ_FAILED"
+			if st == "READ_FAILED" or st == "CHECKSUM_MISMATCH" then
+				return false, st
 			end
 			local loaded, activeId = nil, nil
 			local recoveredFromBackup = false
@@ -21746,9 +21851,15 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 		end
 		-- Bug 25, 26, 32 & 51 Fix: Zentrale Speicherfunktion (trennt aktives vs. fremdes Profil, unterstuetzt "partial")
 		function ProfileManager.Save(idxOrId, fsOverride, opts)
+			if Env.ProfileSaveState == "saving" or Env.ImportBusy then
+				return false, "save_in_progress"
+			end
 			ensureIds()
 			opts = type(opts) == "table" and opts or {}
-			local activeCfg = ProfileManager.GetActive()
+			local activeCfg = ProfileManager.GetActive(true)
+			if idxOrId == nil and not activeCfg then
+				return false, "no_active_profile"
+			end
 			local cfg
 			if idxOrId ~= nil then
 				local _, found = findConfigIndex(idxOrId)
@@ -21767,7 +21878,11 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 			local prevTouched = Env.UserProfileTouched
 			local prevSaveState = Env.ProfileSaveState
 			Env.ProfileSaveState = "saving"
-			local raw = SerializeCurrentConfig()
+			local encoded, raw = pcall(SerializeCurrentConfig)
+			if not encoded or type(raw) ~= "string" or #raw > 262144 then
+				Env.ProfileSaveState = isOtherProfile and prevSaveState or "error"
+				return false, encoded and "profile_too_large" or "encode_failed"
+			end
 			local fs = fsOverride or GP.Exec
 			local persisted = false
 			local partialFailure = false
@@ -21775,8 +21890,13 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 				local path = Env.GetProfileFilePath(cfg, fs)
 				local okS, whyS = Env.SaveProfileSafe(path, raw, fsOverride)
 				if not okS then
-					Env.ProfileSaveState = "error"
-					Env.ProfileDirty = true
+					if isOtherProfile then
+						Env.ProfileSaveState = prevSaveState
+						Env.ProfileDirty = prevDirty
+					else
+						Env.ProfileSaveState = "error"
+						Env.ProfileDirty = true
+					end
 					return false, whyS
 				end
 				persisted = true
@@ -21890,9 +22010,17 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 			if not okN then
 				return false, cleanN
 			end
+			local oldName, oldTime = cfg.Name, cfg.Modified
 			cfg.Name = cleanN
 			cfg.Modified = os.date("%Y-%m-%d %H:%M:%S")
-			pcall(ProfileManager.SaveIndex, fsOverride)
+			local fs = fsOverride or GP.Exec
+			if fs and fs.HasFS then
+				local ok, saved, reason = pcall(ProfileManager.SaveIndex, fs)
+				if not ok or not saved then
+					cfg.Name, cfg.Modified = oldName, oldTime
+					return false, reason or "index_save_failed"
+				end
+			end
 			syncAllProfileUIs()
 			return true, cleanN
 		end
@@ -21910,37 +22038,56 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 			if #Env.SavedConfigs <= 1 then
 				return false, "last_profile"
 			end
-			local wasActive = (cfg.Id == Env.ActiveConfigId)
-			local replacement = nil
-			if wasActive then
-				for i, cand in ipairs(Env.SavedConfigs) do
-					if i ~= idx then
-						replacement = cand
+			if Env.ImportBusy or Env.ProfileSaveState == "saving" then
+				return false, "save_in_progress"
+			end
+			local fs = opts.FS or GP.Exec
+			local prevActive, prevIndex = Env.ActiveConfigId, Env.SelectedConfigIdx
+			local prevData, prevUndo, prevBackup = nil, Env.LastProfileSnapshot, Env.ImportBackup
+			local previousSelection = Env.SavedConfigs[prevIndex]
+			local replacement
+			if cfg.Id == prevActive then
+				for i, candidate in ipairs(Env.SavedConfigs) do
+					if i ~= idx and type(candidate.Data) == "string" and candidate.Data ~= "" then
+						replacement = candidate
 						break
 					end
 				end
-				if replacement and type(replacement.Data) == "string" then
-					local okApply = ApplySerializedConfig(replacement.Data)
-					if not okApply then
-						return false, "replacement_load_failed"
-					end
+				if not replacement then return false, "replacement_load_failed" end
+				local ok, snapshot = pcall(SerializeCurrentConfig)
+				if not ok then return false, "snapshot_failed" end
+				prevData = snapshot
+				if not ApplySerializedConfig(replacement.Data) then
+					return false, "replacement_load_failed"
 				end
+				Env.ActiveConfigId = replacement.Id
 			end
 			table.remove(Env.SavedConfigs, idx)
-			Env.SelectedConfigIdx = math.clamp(Env.SelectedConfigIdx, 1, #Env.SavedConfigs)
-			if wasActive then
-				if replacement then
-					Env.ActiveConfigId = replacement.Id
-					Env.MarkProfileDirty(false, "saved")
-					if Env.ProfileBaseline then
-						Env.ProfileBaseline(replacement.Data)
+			Env.SelectedConfigIdx = table.find(Env.SavedConfigs, replacement or previousSelection)
+				or math.clamp(prevIndex, 1, #Env.SavedConfigs)
+			-- Erst den Index sichern. Bei einem Fehler darf die Profildatei nicht gelöscht werden.
+			if fs and fs.HasFS then
+				local ok, saved, reason = pcall(ProfileManager.SaveIndex, fs)
+				if not ok or not saved then
+					table.insert(Env.SavedConfigs, idx, cfg)
+					Env.ActiveConfigId, Env.SelectedConfigIdx = prevActive, prevIndex
+					if prevData then
+						local restored, done = pcall(ApplySerializedConfig, prevData)
+						Env.LastProfileSnapshot, Env.ImportBackup = prevUndo, prevBackup
+						if not restored or not done then
+							Env.MarkProfileDirty(true, "error")
+							syncAllProfileUIs()
+							return false, "rollback_failed"
+						end
 					end
-				else
-					Env.ActiveConfigId = nil
-					Env.MarkProfileDirty(false, "saved")
+					syncAllProfileUIs()
+					return false, reason or "index_save_failed"
 				end
 			end
-			local fs = opts.FS or GP.Exec
+			if replacement then
+				Env.MarkProfileDirty(false, fs and fs.HasFS and "saved" or "session_only")
+				Env.ProfileBaseline(replacement.Data)
+			end
 			local delErr = nil
 			if opts.DeleteFile == true and fs and fs.HasFS and type(fs.SafeDelFile) == "function" then
 				local pPath = Env.GetProfileFilePath(cfg, fs)
@@ -21952,7 +22099,6 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 					end
 				end
 			end
-			pcall(ProfileManager.SaveIndex, opts.FS)
 			syncAllProfileUIs()
 			return true, cfg.Name, delErr
 		end
@@ -22197,7 +22343,7 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 		-- Bug 17 & Bug 18 Fix: Vorab-Validierung neuer Daten + vollstaendig verifizierte 5-Generationen-Rotation (Aktuell + Gen 1..5)
 		Env.SaveProfileSafe = function(path, payload, fsOverride, opts)
 			local fs = fsOverride or GP.Exec
-			local isTest = (fsOverride ~= nil) or (type(opts) == "table" and opts.IsTest == true)
+			local isTest = (fsOverride ~= nil and fsOverride ~= Exec) or (type(opts) == "table" and opts.IsTest == true)
 			if not fs or not fs.HasFS or type(path) ~= "string" or type(payload) ~= "string" then
 				return false, "no_fs"
 			end
@@ -22211,7 +22357,7 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 				return false, "invalid_payload"
 			end
 			local prevRaw, readStatus = fs.LoadFile(path)
-			if readStatus == "READ_FAILED" or readStatus == "NO_FILESYSTEM" then
+			if readStatus ~= "OK" and readStatus ~= "NOT_FOUND" and readStatus ~= "EMPTY_FILE" then
 				if not isTest then
 					Runtime.Log("WARN", "Profil-Lesefehler; Ueberschreiben abgebrochen: " .. path)
 				end
@@ -22886,7 +23032,7 @@ __BUNDLE_MODULES["config/manager"] = function(GP: GameProContext)
 	end
 end
 
--- GamePro V60 // features/devsuite.lua (V60 DevSuite, Profiler, Unit & Integration Self-Tests T1-T16, V60 UX)
+-- GamePro V60 // features/devsuite.lua (V60 DevSuite, Profiler, Unit & Integration Self-Tests T1-T210, V60 UX)
 __BUNDLE_MODULES["features/devsuite"] = function(GP: GameProContext)
 	local Startup, Svc, player, mouse, Env, Colors, State, UI =
 		GP.Startup, GP.Svc, GP.player, GP.mouse, GP.Env, GP.Colors, GP.State, GP.UI
@@ -23395,13 +23541,27 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP: GameProContext)
 			Notify("Unit-Tests", Env.T("TestsDone"), failed == 0 and "Success" or "Warn")
 		end)
 		local function runAllIntegrationTests()
-			if Env._testsRunning then
-				Notify("Self-Tests", "Selbsttests laufen bereits.", "Warn")
+			if Env._testsRunning or Env.ImportBusy or Env.ProfileSaveState == "saving" or Env.Bootstrapping then
+				Notify("Self-Tests", "Selbsttests oder Profilvorgang laufen bereits.", "Warn")
 				return 0, 0, "already_running"
 			end
 			Env._testsRunning = true
 			-- Bug 37 & Batch 2 Fix: Test-Schreibschutz & Baseline-Sicherung fuer die gesamte Testlaufzeit aktivieren
 			local prevTestIso = GP.Exec and GP.Exec.TestIsolationActive or false
+			local oldQueue = GP.Exec.LogQueue
+			GP.Exec.LogQueue = {}
+			local restoreKeys = {
+				"ProfileApplyGeneration", "PreviousCrashSession", "CrashedSessions", "StartupProfileMode",
+				"SessionStartedAt", "_sessionStartMap", "NextProfileId", "BootstrapCompleted", "Bootstrapping",
+				"Migrating", "Recovering", "ConfigMergeMode", "ProfileTestFS", "ImportBackup", "SliderUndoStack",
+				"SliderRedoStack", "ProfileSaveState", "ProfileDirty", "LastProfileSnapshot", "UserProfileTouched",
+			}
+			local beforeRun = {}
+			for _, name in ipairs(restoreKeys) do
+				beforeRun[name] = Env[name]
+			end
+			Env._sessionStartMap = table.clone(Env._sessionStartMap or {})
+			Env.SliderUndoStack, Env.SliderRedoStack = {}, {}
 			local prevBlockedW = GP.Exec and GP.Exec.BlockedLiveWriteCount or 0
 			local prevBlockedD = GP.Exec and GP.Exec.BlockedLiveDeleteCount or 0
 			local prevLiveWritesBefore = GP.Exec and GP.Exec.WriteCount or 0
@@ -25194,12 +25354,59 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP: GameProContext)
 						live.SelectedConfigIdx, live.ActiveConfigId, live.ProfileDirty, live.ProfileSaveState
 					local prevTouched, prevBaseline, prevBakT, prevProfT =
 						live.UserProfileTouched, live.LastProfileSnapshot, live.LastBackupTime, live.LastProfileSaveTime
-					-- Isolierte Arbeitskopie fuer Tests
-					live.SavedConfigs = deepCloneConfigs(savedConfigsBackup)
+					-- Temporärer Schalter mit regulärem Schema, nur für diese Testreihe registriert.
+					-- So testet der Import die echten Setter, ohne echte Funktionen ein- und auszuschalten.
+					local fixtureValue = false
+					local fixture = {
+						Label = "Profile test flag", IsFixture = true, Default = false,
+						Get = function() return fixtureValue end,
+						Set = function(v)
+							if type(v) ~= "boolean" then return false end
+							fixtureValue = v
+							return true
+						end,
+					}
+					local testKey = RegisterConfigWidget(live.AllTogglesMap, "__GP_ProfileTest", fixture)
+					local perfBefore = table.clone(live.V60)
+					local priorLighting = {
+						ClockTime = Svc.Lighting.ClockTime, Brightness = Svc.Lighting.Brightness,
+						FogEnd = Svc.Lighting.FogEnd, Ambient = Svc.Lighting.Ambient,
+					}
+					local priorEffects = {}
+					for _, effect in pairs(live.V60LightingEffects) do
+						priorEffects[effect.Obj] = effect.Obj.Enabled
+					end
+					local motion, power, blur = live.UIMotionFactor, live.LowPower, liveState.BlurSize
+					local menuBlur = UI.menuBlur and UI.menuBlur.Size
+					local function restoreDisplay()
+						for _, key in ipairs({ "PerfMode", "ManualPerfMode", "AutoPotatoActive", "HUDRateHz", "AutoPerfFPS",
+							"LowFpsSec", "HighFpsSec", "SavedUserBlur", "PhotoMode", "EnvDayCycle" }) do
+							live.V60[key] = perfBefore[key]
+						end
+						live.UIMotionFactor, live.LowPower, liveState.BlurSize = motion, power, blur
+						if UI.menuBlur and menuBlur ~= nil then UI.menuBlur.Size = menuBlur end
+						for key, value in pairs(priorLighting) do Svc.Lighting[key] = value end
+						for obj, enabled in pairs(priorEffects) do
+							if obj.Parent then obj.Enabled = enabled end
+						end
+						live.V60SetPerfDropdown(perfBefore.PerfMode, true)
+						live.SyncToggleVisual("Auto-Potato (Adaptive FPS-Automatik)", perfBefore.AutoPerfFPS == true)
+						live.SyncToggleVisual("Adaptive Performance Automatik", perfBefore.AutoPerfFPS == true)
+						live.SyncToggleVisual("Dynamischer Tag-Nacht-Zyklus", perfBefore.EnvDayCycle == true)
+						live.RefreshHUD()
+					end
+					local function testProfile(value, auto)
+						return Svc.Http:JSONEncode({ Version = 7, Toggles = { [testKey] = value }, AutoLoad = auto })
+					end
 					local okV60Tests, errV60Tests = pcall(function()
 						local PM = live.ProfileManager
-						local validV7A = '{"Version":7,"Toggles":{"TestA":true}}'
-						local validV7B = '{"Version":7,"Toggles":{"TestB":false}}'
+						local validV7A, validV7B = testProfile(true), testProfile(false)
+						live.ProfileTestFS = GP.Exec.CreateMockFS({})
+						live.ConfigMergeMode = true
+						live.StartupProfileMode = "Auto"
+						live.SavedConfigs = { { Id = "default", Name = "default", Creator = player.DisplayName, Created = "Test", Modified = "Test", Data = validV7B, Fav = false } }
+						live.ActiveConfigId = "default"
+						live.SelectedConfigIdx = 1
 
 						-- T101: Auto-Save targets active profile A even when profile B is selected
 						local t101Ok = false
@@ -25222,7 +25429,7 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP: GameProContext)
 							t102Ok = okL
 								and act
 								and (act.Name == "t101_beta")
-								and (live.ActiveConfigId == act.Id)
+								and (live.ActiveConfigId == act.Id) and fixtureValue == false
 								and (live.ProfileDirty == false)
 						end
 						check("T102 ProfileManager.Load Updates ActiveConfigId & Resets Dirty", t102Ok)
@@ -25231,7 +25438,7 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP: GameProContext)
 						local t103Ok = false
 						if PM then
 							live.MarkProfileDirty(true, "dirty")
-							local okDel = PM.Delete("t101_beta")
+							local okDel = PM.Delete("t101_beta", { FS = live.ProfileTestFS })
 							local newAct = PM.GetActive()
 							t103Ok = okDel
 								and newAct
@@ -25300,7 +25507,7 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP: GameProContext)
 						if PM then
 							local okDefR = PM.Rename("default", "new_default")
 							local okBadR = PM.Rename("t101_alpha", "f2_layout")
-							local okGoodR = PM.Rename("t101_alpha", "t101_renamed")
+							local okGoodR = PM.Rename("t101_alpha", "t101_renamed", live.ProfileTestFS)
 							t110Ok = (okDefR == false) and (okBadR == false) and (okGoodR == true)
 						end
 						check("T110 Rename Validates & Protects Default", t110Ok)
@@ -25430,6 +25637,7 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP: GameProContext)
 							t119Ok = hiddenOnPhoto and (live.V60.EnvDayCycle == false)
 						end
 						check("T119 PhotoMode HUD Lock & DayCycle Reset", t119Ok)
+						restoreDisplay()
 
 						-- T120: CleanupAll reentrancy guard blocks nested/repeated calls & lighting ownership tracked
 						local t120Ok = false
@@ -25504,12 +25712,10 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP: GameProContext)
 							local fs125 =
 								GP.Exec.CreateMockFS({ Initial = { ["GamePro/recovery/session.json"] = staleLock } })
 							local crashed = live.CheckCrashRecovery(fs125, { Now = 5000, SessionId = "new_sess" })
-							t125Ok = (crashed == true)
-								and (fs125.Mem["GamePro/recovery/session.json"] ~= staleLock)
-								and (
-									tostring(fs125.Mem["GamePro/recovery/session.json"]):find('"new_sess"', 1, true)
-									~= nil
-								)
+							local newPath = live.GetSessionRecoveryPath("new_sess", fs125)
+							local record = Svc.Http:JSONDecode(fs125.Mem[newPath] or "{}")
+							t125Ok = crashed == true and record.sessionId == "new_sess" and record.lastHeartbeat == 5000
+								and fs125.Mem["GamePro/recovery/session.json"] == staleLock
 						end
 						check("T125 Crash-Recovery Detects Stale Session Lock", t125Ok)
 
@@ -25782,7 +25988,7 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP: GameProContext)
 							end
 							local p142 = PM.Create("t142_active", validV7A)
 							PM.Load(p142.Id)
-							local ok142, why142 = PM.Delete(p142.Id)
+							local ok142, why142 = PM.Delete(p142.Id, { FS = live.ProfileTestFS })
 							t142Ok = (ok142 == false)
 								and (why142 == "replacement_load_failed")
 								and (live.ActiveConfigId == p142.Id)
@@ -26353,7 +26559,7 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP: GameProContext)
 						-- T178: Controlled Startup Autoload in Bootstrap + stale async Autoload rejection (Bugs 57 & 77)
 						local t178Ok = false
 						if live.Bootstrap and live.RunGuardedAutoload and GP.Exec.CreateMockFS then
-							local autoPlaceJson = '{"Version":7,"AutoLoad":true,"Toggles":{"TestAuto":true}}'
+							local autoPlaceJson = testProfile(true, true)
 							local fs178a = GP.Exec.CreateMockFS({
 								Initial = { [GP.Exec.PlaceFile] = autoPlaceJson },
 							})
@@ -26425,13 +26631,14 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP: GameProContext)
 								return Svc.Http:JSONDecode(s2After or "")
 							end)
 							-- Separate unsaved recovery files + restore & clear
+							local target180 = PM.GetActive(true)
 							local okU1, pU1 = live.SaveUnsavedRecovery(
 								fs180,
-								{ SessionId = "session_001", ProfileId = "prof_001", Data = validV7A }
+								{ SessionId = "session_001", ProfileId = target180.Id, Data = validV7A }
 							)
 							local okU2, pU2 = live.SaveUnsavedRecovery(
 								fs180,
-								{ SessionId = "session_002", ProfileId = "prof_001", Data = validV7B }
+								{ SessionId = "session_002", ProfileId = target180.Id, Data = validV7B }
 							)
 							local okRest = live.RestoreRecoveryFile(pU2, fs180)
 							local okClr = live.ClearRecoveryFile(pU1, fs180)
@@ -26575,6 +26782,10 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP: GameProContext)
 							and GP.Exec.CreateMockFS
 						then
 							local fs187 = GP.Exec.CreateMockFS({})
+							-- Der Wiederherstellungsdatensatz braucht ein passendes Ziel im Testindex.
+							if not select(2, PM.FindById("default")) then
+								table.insert(live.SavedConfigs, { Id = "default", Name = "default", Creator = player.DisplayName, Created = "Test", Modified = "Test", Data = validV7A })
+							end
 							live.CheckCrashRecovery(fs187, { Now = 1000, SessionId = "session_old_187" })
 							live.SaveUnsavedRecovery(
 								fs187,
@@ -26654,7 +26865,7 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP: GameProContext)
 						if live.Bootstrap and GP.Exec.CreateMockFS then
 							local idx191 =
 								'{"schemaVersion":1,"activeProfileId":"base191","profiles":[{"id":"base191","name":"Base191","favorite":false}]}'
-							local placeAuto = '{"Version":7,"AutoLoad":true,"Toggles":{"PlaceWin":true}}'
+							local placeAuto = testProfile(true, true)
 							local fs191 = GP.Exec.CreateMockFS({
 								Initial = {
 									["GamePro/profiles/index.json"] = idx191,
@@ -26784,6 +26995,8 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP: GameProContext)
 						local t199Ok = false
 						if live.ExportProfile and PM and PM.LoadFromFile and GP.Exec.CreateMockFS then
 							local snap1 = live.ExportProfile()
+							local old199 = fixtureValue
+							fixtureValue = not fixtureValue
 							local fs199 =
 								GP.Exec.CreateMockFS({ Initial = { ["GamePro/profiles/export_199.json"] = snap1 } })
 							local okImp, cfgImp = PM.LoadFromFile("GamePro/profiles/export_199.json", nil, fs199)
@@ -26794,7 +27007,8 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP: GameProContext)
 							local okD2, d2 = pcall(function()
 								return Svc.Http:JSONDecode(snap2)
 							end)
-							t199Ok = okImp and cfgImp and okD1 and okD2 and (d1.Version == d2.Version)
+							t199Ok = okImp and cfgImp and okD1 and okD2 and fixtureValue == old199
+								and live.ProfileValuesEqual(d1, d2)
 						end
 						check("T199 Full Export-Import Roundtrip Equivalence", t199Ok)
 
@@ -26853,8 +27067,8 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP: GameProContext)
 								Initial = { ["GamePro/profiles/Import201.json"] = validV7B },
 								FailPath = "GamePro/profiles/index.json",
 							})
-							local ok201 = PM.LoadFromFile("GamePro/profiles/Import201.json", nil, fs201)
-							t201Ok = (ok201 == false)
+							local ok201, why201, rb201 = PM.LoadFromFile("GamePro/profiles/Import201.json", nil, fs201)
+							t201Ok = (ok201 == false) and why201 == "index_save_failed" and rb201 == "rollback_ok" and fixtureValue == true
 								and (live.ExportProfile() == snapBefore)
 								and (live.ActiveConfigId == pA201.Id)
 						end
@@ -27037,6 +27251,13 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP: GameProContext)
 						end
 						check("T210 Profile ID Takes Precedence Over Same-Named Profile", t210Ok)
 					end)
+					if not okV60Tests then pcall(restoreDisplay) end
+					-- Testschalter mitsamt Schema, Alias und Suchindex vollständig entfernen.
+					local testMap = live.AllTogglesMap
+					live.SetIndexedWidget(testMap, testKey, nil)
+					live.ConfigSchema[testMap][testKey] = nil
+					live.ConfigAliases[testMap][testKey] = nil
+					live.ConfigLegacyCounts[testMap][testKey] = nil
 					-- Restore original live SavedConfigs reference & all live profile state
 					live.SavedConfigs = liveConfigsRef or savedConfigsBackup
 					live.SelectedConfigIdx, live.ActiveConfigId, live.ProfileDirty, live.ProfileSaveState =
@@ -27061,7 +27282,14 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP: GameProContext)
 			local liveWritesDuringTests = GP.Exec and ((GP.Exec.WriteCount or 0) - prevLiveWritesBefore) or 0
 			local blockedWrites = GP.Exec and (GP.Exec.BlockedLiveWriteCount or 0) or 0
 			local blockedDeletes = GP.Exec and (GP.Exec.BlockedLiveDeleteCount or 0) or 0
+			for _, name in ipairs(restoreKeys) do
+				live[name] = beforeRun[name]
+			end
+			if live.SetStartModeView then
+				pcall(live.SetStartModeView, live.StartupProfileMode, true)
+			end
 			if GP.Exec then
+				GP.Exec.LogQueue = oldQueue
 				GP.Exec.TestIsolationActive = prevTestIso
 				GP.Exec.BlockedLiveWriteCount = prevBlockedW
 				GP.Exec.BlockedLiveDeleteCount = prevBlockedD
@@ -27447,7 +27675,7 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP: GameProContext)
 
 		-- Language & Waypoint JSON Export & Local Dev Commands (Items 15, 16, 19)
 		local gMiscDev = SubScen:AddGroupbox("Right", "I", "i18n, Waypoints & Dev Commands")
-		gMiscDev:Dropdown("Language (i18n)", { "DE", "EN" }, 1, function(v)
+		Env.LanguageViews[#Env.LanguageViews + 1] = gMiscDev:Dropdown("Language (i18n)", { "DE", "EN", "FR", "ES" }, 1, function(v)
 			Env.SetLanguage(v)
 			Notify("Language", "Set to " .. v, "Info")
 		end)
@@ -31000,6 +31228,7 @@ __BUNDLE_MODULES["features/extras/mobility"] = function(GP: GameProContext)
 		local SubFavsV60 = CreateCategory("*", "Personalisation"):AddSubTab("*", "Favorites")
 
 		-- V60 COMBAT VISUALS & SMART WEAPON PROFILES MERGED INTO COMBAT -> AIMBOT
+		local dmgLastHP = {}
 		local gDmg = SubAimV60:AddGroupbox("Left", "A", "Damage Numbers & Aim-Lock HUD")
 		gDmg:Toggle("Floating Damage Numbers", false, function(s)
 			State.ShowDamageNumbers = s
@@ -31020,7 +31249,6 @@ __BUNDLE_MODULES["features/extras/mobility"] = function(GP: GameProContext)
 			end,
 		})
 
-		local dmgLastHP = {}
 		local function spawnDamageNumber(worldPos, amount)
 			if not camera or State.Streamproof then
 				return
@@ -31929,8 +32157,10 @@ __BUNDLE_MODULES["features/extras/navigation"] = function(GP: GameProContext)
 				favBtn.TextColor3 = cfg.Fav and Colors.Warning or Colors.TextMuted
 				favBtn.ZIndex = 93
 				favBtn.MouseButton1Click:Connect(function()
-					cfg.Fav = not cfg.Fav
-					rebuildCfgModal()
+					local ok, reason = Env.ProfileManager.SetFavorite(cfg.Id or idx, not cfg.Fav)
+					if not ok then
+						Notify("Config-Manager", "Favorit konnte nicht gespeichert werden (" .. tostring(reason) .. ").", "Warn")
+					end
 				end)
 
 				local nameBox = Instance.new("TextBox", row)
@@ -32036,7 +32266,10 @@ __BUNDLE_MODULES["features/extras/navigation"] = function(GP: GameProContext)
 					local targetId = cfg.Id or idx
 					UI.ConfirmDialog("Delete Config", "Profil '" .. cfg.Name .. "' wirklich loeschen?", function()
 						if Env.ProfileManager then
-							Env.ProfileManager.Delete(targetId)
+							local ok, reason = Env.ProfileManager.Delete(targetId)
+							if not ok then
+								Notify("Config-Manager", "Löschen abgebrochen (" .. tostring(reason) .. ").", "Warn")
+							end
 						end
 						rebuildCfgModal()
 					end)
@@ -32333,9 +32566,9 @@ __BUNDLE_MODULES["features/extras/navigation"] = function(GP: GameProContext)
 			setup("Layout", captureLayout, validLayout, restoreLayout)
 		end
 
-		-- #4: Language-Switcher (DE/EN/FR/ES)
+		-- #4: Gemeinsame Menüsprache (DE/EN, teilweise FR/ES)
 		local gLang = SubPersTheme:AddGroupbox("Right", "I", Env.t("LangTitle"))
-		gLang:Dropdown("Language", { "DE", "EN", "FR", "ES" }, 1, function(v)
+		Env.LanguageViews[#Env.LanguageViews + 1] = gLang:Dropdown("Language", { "DE", "EN", "FR", "ES" }, 1, function(v)
 			Env.SetLanguage(v)
 			Notify("i18n", Env.t("LangChanged") .. v, "Success")
 		end)
@@ -33024,6 +33257,7 @@ __BUNDLE_MODULES["features/extras/navigation"] = function(GP: GameProContext)
 				lbl.Text = (wp.slot and ("[" .. wp.slot .. "] ") or "") .. wp.Name
 				tag.Activated:Connect(function()
 					wp.group = Env.PointGroup
+					Env.PointsDirty = true
 					wp.Label.Visible = false
 					Env.UserProfileTouched = true
 					rebuildWpList()
@@ -33058,6 +33292,7 @@ __BUNDLE_MODULES["features/extras/navigation"] = function(GP: GameProContext)
 				corner(vis, 4)
 				vis.MouseButton1Click:Connect(function()
 					wp.Visible = not (wp.Visible ~= false)
+					Env.PointsDirty = true
 					if not wp.Visible then
 						wp.Label.Visible = false
 					end
@@ -35457,6 +35692,10 @@ __BUNDLE_MODULES["features/runtime_loop"] = function(GP: GameProContext)
 			(inp.KeyCode == Enum.KeyCode.K or inp.KeyCode == Enum.KeyCode.P)
 			and (Svc.UIS:IsKeyDown(Enum.KeyCode.LeftControl) or Svc.UIS:IsKeyDown(Enum.KeyCode.RightControl))
 		then
+			if inp.KeyCode == Enum.KeyCode.K and Svc.UIS:IsKeyDown(Enum.KeyCode.LeftControl)
+				and Svc.UIS:IsKeyDown(Enum.KeyCode.LeftShift) then
+				return
+			end
 			if Env.ToggleCommandPalette then
 				Env.ToggleCommandPalette(inp.KeyCode == Enum.KeyCode.P)
 			end
@@ -37136,51 +37375,43 @@ __BUNDLE_MODULES["features/performance"] = function(GP: GameProContext)
 		if not fs or not fs.HasFS then
 			return false, "no_fs"
 		end
-		local settingsPath = fs.SettingsFile or ((fs.RootFolder or "GamePro") .. "/settings.json")
 		local payload = {
 			schemaVersion = 1,
 			startupProfileMode = tostring(Env.StartupProfileMode or "Auto"),
-			autoSaveEnabled = (V60.AutoSaveMin or 0) > 0,
-			recoveryEnabled = true,
+			autoSaveEnabled = Env.AutoSaveEnabled == true and (V60.AutoSaveMin or 0) > 0,
+			VerifyChecksums = Exec.GetChecksumMode(),
 			language = tostring(Env.Lang or "DE"),
 		}
-		local okE, enc = pcall(function()
-			return Svc.Http:JSONEncode(payload)
-		end)
-		if not okE or type(enc) ~= "string" then
-			return false, "encode_failed"
-		end
-		return Exec.WriteVerified(fs, settingsPath, enc)
+		return Exec.UpdateSettings(fs, payload)
 	end
 	Env.LoadSettings = function(fsOverride)
 		local fs = fsOverride or GP.Exec
 		if not fs or not fs.HasFS then
 			return false, "no_fs"
 		end
-		local settingsPath = fs.SettingsFile or ((fs.RootFolder or "GamePro") .. "/settings.json")
-		local raw, st = Exec.ReadChecked(fs, settingsPath)
-		if st ~= "OK" or type(raw) ~= "string" then
-			return false, st or "not_found"
-		end
-		local okD, dec = pcall(function()
-			return Svc.Http:JSONDecode(raw)
-		end)
-		if not okD or type(dec) ~= "table" or dec.schemaVersion ~= 1 then
-			return false, "invalid_settings"
+		local dec, status = Exec.ReadSettings(fs)
+		if not dec then
+			return false, status
 		end
 		local validModes = { Auto = true, LastActive = true, Place = true, Default = true, Manual = true }
 		if type(dec.startupProfileMode) == "string" and validModes[dec.startupProfileMode] then
 			Env.StartupProfileMode = dec.startupProfileMode
+			if Env.SetStartModeView then
+				Env.SetStartModeView(Env.StartupProfileMode, true)
+			end
 		end
-		if type(dec.language) == "string" and #dec.language > 0 then
-			Env.SetLanguage(dec.language)
+		if dec.language == "DE" or dec.language == "EN" or dec.language == "FR" or dec.language == "ES" then
+			Env.SetLanguage(dec.language, true)
 		end
 		return true, dec
 	end
-	gBakMgr:Dropdown("Startprofil-Modus", { "Auto", "LastActive", "Place", "Default", "Manual" }, 1, function(v)
+	Env.SetStartModeView = gBakMgr:Dropdown("Startprofil-Modus", { "Auto", "LastActive", "Place", "Default", "Manual" }, 1, function(v)
 		Env.StartupProfileMode = v
-		if Env.SaveSettings and GP.Exec and GP.Exec.HasFS then
-			pcall(Env.SaveSettings, GP.Exec)
+		if not Env.ImportBusy and not Env._testsRunning and GP.Exec.HasFS then
+			local ok, why = Env.SaveSettings(GP.Exec)
+			if not ok then
+				Notify("Startprofil", "Speichern fehlgeschlagen (" .. tostring(why) .. ").", "Warn")
+			end
 		end
 	end)
 	gBakMgr:FullButton("Ungesicherte Recovery-Daten laden (Vorherige Sitzung)", function()
@@ -37272,6 +37503,16 @@ __BUNDLE_MODULES["features/performance"] = function(GP: GameProContext)
 			return out
 		end
 		local dir = fs.UnsavedFolder or "GamePro/recovery/unsaved"
+		local known = {}
+		local okSessions, paths = pcall(fs.listfiles, fs.SessionsFolder or "GamePro/recovery/sessions")
+		if okSessions and type(paths) == "table" then
+			for _, path in ipairs(paths) do
+				local id = tostring(path):gsub("\\", "/"):match("([^/]+)%.json$")
+				if id and id:match("^[%w_%-]+$") then
+					known[id] = true
+				end
+			end
+		end
 		local nowTs = opts.Now or os.time()
 		local activeWindow = opts.ActiveWindowSec or 120
 		local okL, files = pcall(fs.listfiles, dir)
@@ -37283,7 +37524,17 @@ __BUNDLE_MODULES["features/performance"] = function(GP: GameProContext)
 				local norm = fPath:gsub("\\", "/")
 				local fname = norm:match("([^/]+)$") or norm
 				local stem = fname:gsub("%.json$", "")
-				local sidPart, pidPart = stem:match("^(sess_%d+_%d+)_(.+)$")
+				local sidPart, pidPart
+				-- Beide IDs können selbst Unterstriche enthalten. Längste bekannte Sitzung zuerst.
+				for split in stem:gmatch("()_") do
+					local prefix = stem:sub(1, split - 1)
+					if known[prefix] and split < #stem then
+						sidPart, pidPart = prefix, stem:sub(split + 1)
+					end
+				end
+				if not sidPart then
+					sidPart, pidPart = stem:match("^(sess_%d+_%d+)_(.+)$")
+				end
 				if not sidPart then
 					sidPart, pidPart = stem:match("^(session_[^_]+)_(.+)$")
 				end
@@ -37313,7 +37564,7 @@ __BUNDLE_MODULES["features/performance"] = function(GP: GameProContext)
 						end
 					end
 				end
-				local eligible = (not handled) and not clean and not activeParallel
+				local eligible = (not handled) and not clean and not activeParallel and sid ~= Env.SessionId
 				if not opts.OnlyEligible or eligible then
 					table.insert(out, {
 						Path = norm,
@@ -37603,7 +37854,11 @@ __BUNDLE_MODULES["features/performance"] = function(GP: GameProContext)
 				)
 				if not wasClean and not wasHandled and not isParallelActive then
 					crashed = true
-					prevInfo = dec
+					local stamp = tonumber(dec.lastHeartbeat or dec.startedAt) or 0
+					local last = prevInfo and tonumber(prevInfo.lastHeartbeat or prevInfo.startedAt) or 0
+					if not prevInfo or stamp > last or (stamp == last and tostring(dec.sessionId) > tostring(prevInfo.sessionId)) then
+						prevInfo = dec
+					end
 					table.insert(crashedList, dec)
 				end
 			else
@@ -37875,9 +38130,10 @@ __BUNDLE_MODULES["features/performance"] = function(GP: GameProContext)
 						end
 					elseif idxInfo == "NOT_FOUND" then
 						summary.mode = "first_install"
-						if startMode ~= "Manual" and Env.RunStartupAutoload then
+						if startMode == "Auto" and Env.RunStartupAutoload then
 							local okAL = Env.RunStartupAutoload(fs)
 							summary.autoloadApplied = (okAL == true)
+							summary.activeApplied = summary.autoloadApplied
 						end
 					else
 						summary.mode = "recovery_mode"
@@ -37888,7 +38144,7 @@ __BUNDLE_MODULES["features/performance"] = function(GP: GameProContext)
 
 				-- Phase 3: Startprofil anwenden (Bug 84 Fix: Place-Autoload auch bei vorhandenem Index moeglich)
 				if not lockAutoSave and startMode ~= "Manual" and Env.ProfileManager then
-					local appliedViaAutoload = false
+					local appliedViaAutoload = summary.autoloadApplied
 					if
 						(startMode == "Place" or startMode == "Auto")
 						and not summary.autoloadApplied
@@ -39757,6 +40013,7 @@ __BUNDLE_MODULES["features/world_tools"] = function(GP: GameProContext)
 		if
 			not gp
 			and input.KeyCode == Enum.KeyCode.K
+			and not Env.BindingToggleObj and not Env.BindingExtraBtn and not Svc.UIS:GetFocusedTextBox()
 			and Svc.UIS:IsKeyDown(Enum.KeyCode.LeftControl)
 			and Svc.UIS:IsKeyDown(Enum.KeyCode.LeftShift)
 		then
@@ -39785,9 +40042,10 @@ __BUNDLE_MODULES["features/world_tools"] = function(GP: GameProContext)
 	workflowBox:Dropdown("Checksum-Pruefung", { "warn", "reject", "off" }, initModeIdx, function(v)
 		local persistOk = true
 		if GP.Exec and GP.Exec.SetChecksumMode then
-			_, persistOk = GP.Exec.SetChecksumMode(v, true)
+			local _, saved = GP.Exec.SetChecksumMode(v, not Env.ImportBusy)
+			persistOk = saved
 		end
-		local extra = (v == "off") and " — Checksums geloescht (neu berechnen wenn Mode wieder aktiv)" or ""
+		local extra = (v == "off") and " — Prüfung deaktiviert" or ""
 		if not persistOk then
 			extra = extra .. " [Speichern in settings.json fehlgeschlagen]"
 		end
@@ -39798,6 +40056,10 @@ __BUNDLE_MODULES["features/world_tools"] = function(GP: GameProContext)
 			return
 		end
 		GP.Exec.RecomputeProfileChecksums(function(okCnt, failCnt, status)
+			if status == "unavailable" or status == "list_failed" then
+				Notify("Checksums", "Profilordner nicht verfügbar.", "Warn")
+				return
+			end
 			if status == "checksum_off" then
 				Notify(
 					"Checksums",
@@ -39813,29 +40075,13 @@ __BUNDLE_MODULES["features/world_tools"] = function(GP: GameProContext)
 			)
 		end)
 	end)
-	if GP.Exec and GP.Exec.LastChecksumMismatch and UI.ConfirmDialog then
-		task.delay(1.8, function()
-			if not State.Running or not GP.Exec.LastChecksumMismatch then
-				return
-			end
-			UI.ConfirmDialog(
-				"Checksum-Recovery",
-				"Profil-Checksum fehlgeschlagen ("
-					.. tostring(GP.Exec.LastChecksumMismatch)
-					.. "). Auf 'warn' wechseln und Checksums neu berechnen?",
-				function()
-					GP.Exec.LastChecksumMismatch = nil
-					GP.Exec.SetChecksumMode("warn", true)
-					GP.Exec.RecomputeProfileChecksums(function(okCnt)
-						Notify(
-							"Checksum-Recovery",
-							"Modus 'warn' aktiv, " .. tostring(okCnt) .. " Checksums neu berechnet.",
-							"Success"
-						)
-					end)
-				end
-			)
-		end)
+	-- Die Prüfung erfolgt beim Bootstrap, nachdem alle Module montiert sind.
+	function Env.ReportChecksumStatus()
+		if GP.Exec.LastChecksumMismatch then
+			Notify("Profile", "Prüfsumme ungültig. Bitte Sicherungen prüfen. Die Originaldatei bleibt erhalten.", "Warn")
+		elseif GP.Exec.LastChecksumWarning then
+			Notify("Profile", "Prüfsumme nicht bestätigt. Profil im Warnmodus geladen.", "Warn")
+		end
 	end
 
 	-- Feature Conflict Guard Listener
@@ -39946,6 +40192,7 @@ __BUNDLE_MODULES["features/themes_and_routes"] = function(GP: GameProContext)
 	-- ========================================================================
 	-- 1. CENTRAL I18N (DE / EN)
 	-- ========================================================================
+	local devText = Env.T
 	Env.I18n = {
 		DE = {
 			LangSwitched = "Sprache auf Deutsch umgestellt.",
@@ -39980,57 +40227,13 @@ __BUNDLE_MODULES["features/themes_and_routes"] = function(GP: GameProContext)
 	}
 	function Env.T(key)
 		local lang = (Env.Lang == "EN") and "EN" or "DE"
-		return (Env.I18n[lang] and Env.I18n[lang][key]) or (Env.I18n.DE and Env.I18n.DE[key]) or tostring(key)
+		return (Env.I18n[lang] and Env.I18n[lang][key]) or Env.I18n.DE[key] or (devText and devText(key)) or tostring(key)
 	end
 
 	-- ========================================================================
 	-- 2. COMPACT BASE64 ENCODER / DECODER (for Category Share-Codes)
 	-- ========================================================================
-	local b64chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-	local function b64Encode(data)
-		return (
-			(data:gsub(".", function(x)
-				local r, b = "", x:byte()
-				for i = 8, 1, -1 do
-					r = r .. (b % 2 ^ i - b % 2 ^ (i - 1) > 0 and "1" or "0")
-				end
-				return r
-			end) .. "0000"):gsub("%d%d%d?%d?%d?%d?", function(x)
-				if #x < 6 then
-					return ""
-				end
-				local c = 0
-				for i = 1, 6 do
-					c = c + (x:sub(i, i) == "1" and 2 ^ (6 - i) or 0)
-				end
-				return b64chars:sub(c + 1, c + 1)
-			end) .. ({ "", "==", "=" })[#data % 3 + 1]
-		)
-	end
-	local function b64Decode(data)
-		data = data:gsub("[^" .. b64chars .. "=]", "")
-		return (
-			data:gsub(".", function(x)
-				if x == "=" then
-					return ""
-				end
-				local r, f = "", (b64chars:find(x) - 1)
-				for i = 6, 1, -1 do
-					r = r .. (f % 2 ^ i - f % 2 ^ (i - 1) > 0 and "1" or "0")
-				end
-				return r
-			end):gsub("%d%d%d?%d?%d?%d?%d?%d?", function(x)
-				if #x ~= 8 then
-					return ""
-				end
-				local c = 0
-				for i = 1, 8 do
-					c = c + (x:sub(i, i) == "1" and 2 ^ (8 - i) or 0)
-				end
-				return string.char(c)
-			end)
-		)
-	end
+	local b64Encode, b64Decode = Env.StyleEncode, Env.StyleDecode
 
 	local function colToTbl(c)
 		return { math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5) }
@@ -40053,7 +40256,7 @@ __BUNDLE_MODULES["features/themes_and_routes"] = function(GP: GameProContext)
 	local SubDesign = CatPers:AddSubTab("E", "My design")
 	local gThemeMgr = SubDesign:AddGroupbox("Left", "D", "V60 Theme Manager & Sprache")
 
-	gThemeMgr:Dropdown("UI Language / Sprache", { "DE", "EN" }, (Env.Lang == "EN") and 2 or 1, function(v)
+	Env.LanguageViews[#Env.LanguageViews + 1] = gThemeMgr:Dropdown("UI Language / Sprache", { "DE", "EN", "FR", "ES" }, (Env.Lang == "EN") and 2 or 1, function(v)
 		Env.SetLanguage(v)
 		Notify("Language", Env.T("LangSwitched"), "Info")
 	end)
@@ -40165,90 +40368,156 @@ __BUNDLE_MODULES["features/themes_and_routes"] = function(GP: GameProContext)
 	-- 4. WAYPOINT PERSISTENCE PER PLACEID (GamePro/layouts/waypoints_<PlaceId>.json)
 	-- ========================================================================
 	local wpFile = Exec.LayoutsFolder .. "/waypoints_" .. tostring(game.PlaceId) .. ".json"
+	local loadedSource, skipAutoSave, action = nil, false, 0
+	local function feedback(ok, message, silent)
+		if silent then
+			if not ok then
+				Runtime.Log("WARN", "Wegpunkte · " .. message)
+			end
+		else
+			Notify("Wegpunkte", message, ok and "Success" or "Warn")
+		end
+		return ok
+	end
+
+	-- Auch die alte Pos/Color-Datei wird erst vollständig geprüft. Keine Teilimporte.
+	local function parseDiskPoints(raw)
+		if type(raw) ~= "string" or #raw > 262144 then
+			return nil, "Datei fehlt oder ist größer als 256 KiB."
+		end
+		local data = Svc.Http:JSONDecode(raw)
+		if type(data) ~= "table" or tostring(data.PlaceId) ~= tostring(game.PlaceId) then
+			return nil, "Ungültige Datei oder falscher Place."
+		end
+		if data.format == nil and type(data.Waypoints) == "table" then
+			local old, points = data.Waypoints, {}
+			if #old > 256 then return nil, "Mehr als 256 Wegpunkte." end
+			for i, entry in pairs(old) do
+				if type(i) ~= "number" or i < 1 or i > #old or i % 1 ~= 0 or type(entry) ~= "table"
+					or type(entry.Pos) ~= "table" or #entry.Pos ~= 3 then
+					return nil, "Ungültige Wegpunktliste."
+				end
+				local rgb = entry.Color or colToTbl(Colors.Accent)
+				if type(rgb) ~= "table" or #rgb ~= 3 then return nil, "Ungültige Farbe." end
+				for n = 1, 3 do
+					if not Runtime.Finite(rgb[n]) or rgb[n] < 0 or rgb[n] > 255 or not Runtime.Finite(entry.Pos[n]) then
+						return nil, "Ungültige Koordinate oder Farbe."
+					end
+				end
+				points[i] = {
+					name = entry.Name, group = entry.Group, slot = entry.Slot, visible = true,
+					rgb = { rgb[1] / 255, rgb[2] / 255, rgb[3] / 255 },
+					cf = { entry.Pos[1], entry.Pos[2], entry.Pos[3], 1, 0, 0, 0, 1, 0, 0, 0, 1 },
+				}
+			end
+			if #points ~= #old then return nil, "Unvollständige Liste." end
+			data = { format = "GameProWaypoints", version = 1, PlaceId = data.PlaceId, points = points }
+		end
+		return Env.ParsePoints(data, true)
+	end
 
 	local function saveWaypointsToDisk(silent)
-		if not Exec or not Exec.HasFS then
-			return false
+		if not Exec.HasFS then
+			return feedback(false, "Kein Dateizugriff. Bitte „Set exportieren“ verwenden.", silent)
 		end
-		local list = {}
-		for _, wp in ipairs(Env.Waypoints) do
-			if wp and wp.Pos then
-				table.insert(list, {
-					Name = tostring(wp.Name or "WP"),
-					Group = tostring(wp.group or "Allgemein"),
-					Pos = { wp.Pos.X, wp.Pos.Y, wp.Pos.Z },
-					Color = wp.Color and colToTbl(wp.Color) or colToTbl(Colors.Accent),
-					Slot = wp.slot,
-				})
-			end
+		local previous, status = Exec.ReadChecked(Exec, wpFile)
+		if status ~= "OK" and status ~= "NOT_FOUND" and status ~= "EMPTY_FILE" then
+			return feedback(false, "Lesefehler. Speichern abgebrochen.", silent)
 		end
-		local okE, enc = pcall(function()
-			return Svc.Http:JSONEncode({ PlaceId = game.PlaceId, Waypoints = list })
+		if silent and (skipAutoSave or previous ~= loadedSource) then
+			return feedback(false, "Die Datei wurde nicht geladen oder inzwischen geändert. Bisherige Datei bleibt erhalten.", true)
+		end
+		local valid, raw = pcall(function()
+			local snapshot = Env.PointSnapshot()
+			assert(Env.ParsePoints(snapshot, true))
+			return Svc.Http:JSONEncode(snapshot)
 		end)
-		if okE and type(enc) == "string" and Exec.SaveFile(wpFile, enc) then
-			if not silent then
-				Notify("Waypoints", Env.T("WpSaved") .. tostring(#list), "Success")
-			end
-			return true
+		if not valid or type(raw) ~= "string" or #raw > 262144 then
+			return feedback(false, "Ungültige Daten oder mehr als 256 KiB.", silent)
 		end
-		return false
+		if previous and previous ~= raw then
+			if not Exec.WriteVerified(Exec, wpFile:gsub("%.json$", ".bak.json"), previous) then
+				return feedback(false, "Sicherung fehlgeschlagen. Original bleibt erhalten.", silent)
+			end
+		end
+		if raw ~= previous and not Exec.WriteVerified(Exec, wpFile, raw) then
+			if previous then
+				Exec.WriteVerified(Exec, wpFile, previous)
+			end
+			return feedback(false, "Schreiben oder Prüfung fehlgeschlagen.", silent)
+		end
+		loadedSource, skipAutoSave, Env.PointsDirty = raw, false, false
+		return feedback(true, Env.T("WpSaved") .. #Env.Waypoints, silent)
 	end
 
 	local function loadWaypointsFromDisk(silent)
-		if not Exec or not Exec.HasFS or not Env.AddPoint then
-			return 0
+		if not Exec.HasFS then
+			return feedback(false, "Kein Dateizugriff. Bitte „Set importieren“ verwenden.", silent)
 		end
-		local raw, st = Exec.LoadFile(wpFile)
-		if st ~= "OK" or type(raw) ~= "string" then
-			return 0
+		local ticket = action
+		local raw, status = Exec.ReadChecked(Exec, wpFile)
+		if status == "NOT_FOUND" and silent then return false end
+		if status ~= "OK" then
+			return feedback(false, "Datei fehlt oder ist nicht lesbar.", silent)
 		end
-		local okD, dec = pcall(function()
-			return Svc.Http:JSONDecode(raw)
-		end)
-		if not okD or type(dec) ~= "table" or type(dec.Waypoints) ~= "table" then
-			return 0
+		local ok, parsed, why = pcall(parseDiskPoints, raw)
+		if not ok or not parsed then
+			return feedback(false, why or "Ungültige Datei. Aktuelle Punkte bleiben erhalten.", silent)
 		end
-		local loaded = 0
-		for _, item in ipairs(dec.Waypoints) do
-			if type(item) == "table" and type(item.Pos) == "table" and #item.Pos >= 3 then
-				local cf =
-					CFrame.new(tonumber(item.Pos[1]) or 0, tonumber(item.Pos[2]) or 0, tonumber(item.Pos[3]) or 0)
-				local prevGroup = Env.PointGroup
-				Env.PointGroup = tostring(item.Group or "Allgemein")
-				Env.AddPoint(tostring(item.Name or ("WP #" .. (loaded + 1))), cf, tblToCol(item.Color), item.Slot, true)
-				Env.PointGroup = prevGroup
-				loaded += 1
+		local function apply()
+			if not State.Running or ticket ~= action or (silent and (#Env.Waypoints > 0 or Env.PointsDirty)) then
+				return false
 			end
+			local applied = pcall(Env.ReplacePoints, parsed, silent)
+			if not applied then return feedback(false, "Übernahme fehlgeschlagen.", silent) end
+			loadedSource, skipAutoSave, Env.PointsDirty = raw, false, false
+			return feedback(true, Env.T("WpLoaded") .. #parsed, silent)
 		end
-		if loaded > 0 and Env.RefreshPoints then
-			Env.RefreshPoints()
+		if not silent and #Env.Waypoints > 0 then
+			UI.ConfirmDialog("Wegpunkte laden", string.format("%d aktuelle Punkte durch %d gespeicherte ersetzen?", #Env.Waypoints, #parsed), apply)
+			return true
 		end
-		if not silent and loaded > 0 then
-			Notify("Waypoints", Env.T("WpLoaded") .. tostring(loaded), "Success")
-		end
-		return loaded
+		return apply()
 	end
 
 	local CatTP = CreateCategory("T", "Teleport")
 	local SubWp = CatTP:AddSubTab("T", "Waypoints")
 	local gWpDisk = SubWp:AddGroupbox("Right", "T", "V60 PlaceId Waypoint-Speicher")
 	gWpDisk:FullButton("Waypoints fuer dieses Spiel speichern", function()
+		action += 1
 		saveWaypointsToDisk(false)
 	end)
 	gWpDisk:FullButton("Waypoints fuer dieses Spiel laden", function()
+		action += 1
 		loadWaypointsFromDisk(false)
 	end)
 	gWpDisk:FullButton("Gespeicherte Waypoints loeschen", function()
-		if Exec and Exec.SafeDelFile then
-			Exec.SafeDelFile(wpFile)
-			Notify("Waypoints", Env.T("WpCleared"), "Info")
+		if not Exec.HasFS then
+			feedback(false, "Kein Dateizugriff.", false)
+			return
 		end
+		UI.ConfirmDialog("Wegpunkte löschen", "Gespeichertes Set dieses Spiels löschen? Die aktuellen Punkte bleiben in der Sitzung.", function()
+			if not State.Running then return end
+			action += 1
+			local removed, reason = Exec.SafeDelFile(wpFile)
+			if removed then
+				loadedSource, skipAutoSave = nil, true
+			end
+			feedback(removed, removed and Env.T("WpCleared") or ("Löschen fehlgeschlagen (" .. tostring(reason) .. ")."), false)
+		end)
 	end)
 	task.delay(2.2, function()
-		if State.Running and #Env.Waypoints == 0 then
+		if State.Running and Exec.HasFS and not Exec.TestIsolationActive and action == 0 and #Env.Waypoints == 0 and not Env.PointsDirty then
 			loadWaypointsFromDisk(true)
 		end
 	end)
+	-- Separat vor NavigationCleanup ausführen, solange die Liste und alle Slots noch existieren.
+	Env.FlushWaypoints = function()
+		if Exec.HasFS and not Exec.TestIsolationActive and Env.PointsDirty and not skipAutoSave then
+			return saveWaypointsToDisk(true)
+		end
+		return true
+	end
 
 	-- ========================================================================
 	-- 5. CATEGORY SHARE-CODES (BASE64) & 1-CLICK CONTEXT PRESETS
@@ -40325,100 +40594,154 @@ __BUNDLE_MODULES["features/themes_and_routes"] = function(GP: GameProContext)
 	shareBox.TextSize = 10
 	GP.corner(shareBox, 5)
 
+	local categories = { Visuals = true, Combat = true, Personalisation = true, Keybinds = true }
+	local sections = { T = Env.AllTogglesMap, S = Env.AllSlidersMap, D = Env.AllDropdownsMap }
+	local function belongs(widget, cat)
+		if not widget or widget.GlobalSetting or widget.IsFixture or widget.SessionAction then
+			return false
+		end
+		local prefix = cat .. "_"
+		return type(widget.ConfigKey) == "string" and widget.ConfigKey:sub(1, #prefix) == prefix
+	end
+
+	local function exportCategory(cat)
+		assert(categories[cat], "Unbekannte Kategorie")
+		local payload = { T = {}, S = {}, D = {}, K = {}, M = {} }
+		if cat == "Keybinds" then
+			for _, item in ipairs(Env.CustomKeybinds) do
+				if item.Key and item.ConfigKey then
+					payload.K[item.ConfigKey] = Runtime.BindingName(item.Key, item.Modifier)
+					payload.M[item.ConfigKey] = item.BindMode == "Hold" and "Hold" or "Toggle"
+				end
+			end
+		else
+			for section, map in pairs(sections) do
+				for key, widget in pairs(map) do
+					if belongs(widget, cat) and widget.Get and not widget.Held then
+						payload[section][key] = widget.Get()
+					end
+				end
+			end
+		end
+		local json = Svc.Http:JSONEncode(payload)
+		assert(#json <= 262144)
+		return "GP60C:" .. cat .. ":" .. b64Encode(json)
+	end
+
+	local function parseCategory(raw)
+		assert(type(raw) == "string" and #raw <= 360000)
+		local clean = raw:gsub("%s+", ""):gsub("^GP57C?:", "GP60C:"):gsub("^GP5[89]C:", "GP60C:")
+		local cat, body = clean:match("^GP60C:([%a]+):(.+)$")
+		assert(cat and categories[cat] and body)
+		local json = b64Decode(body)
+		assert(#json <= 262144)
+		local data = Svc.Http:JSONDecode(json)
+		assert(type(data) == "table")
+		for field, values in pairs(data) do
+			assert((sections[field] or field == "K" or field == "M") and type(values) == "table")
+			if cat == "Keybinds" then
+				assert(not sections[field] or next(values) == nil)
+			else
+				assert(sections[field] or next(values) == nil)
+			end
+		end
+		local schema = GP.Version.ProfileSchema
+		if cat == "Keybinds" then
+			local binds = { Version = schema, ToggleBinds = {}, BindModes = {} }
+			local count = 0
+			for key, mode in pairs(data.M or {}) do
+				assert(data.K and data.K[key] ~= nil and (mode == "Hold" or mode == "Toggle"))
+			end
+			for key, value in pairs(data.K or {}) do
+				assert(type(key) == "string" and type(value) == "string" and #value <= 40)
+				local item = Runtime.ResolveWidget(Env.AllTogglesMap, key, schema)
+				assert(item and not item.IsFixture and binds.ToggleBinds[item.ConfigKey] == nil)
+				binds.ToggleBinds[item.ConfigKey] = value
+				binds.BindModes[item.ConfigKey] = (data.M and data.M[key]) or item.BindMode or "Toggle"
+				count += 1
+			end
+			assert(count > 0 and Runtime.ApplyKeybinds(binds, true) == 0)
+			return cat, binds, count
+		end
+		local config = { Version = schema, Toggles = data.T, Sliders = data.S, Dropdowns = data.D }
+		for field, map in pairs(sections) do
+			for key in pairs(data[field] or {}) do
+				assert(type(key) == "string" and belongs(Runtime.ResolveWidget(map, key, schema), cat))
+			end
+		end
+		-- Wie beim Profilimport zuerst alle Werte und Kombinationen prüfen, ohne sie zu setzen.
+		local plan = assert(Env.PlanWidgetChanges(config, true))
+		return cat, plan, #plan.changes
+	end
+
+	local function importCategory(raw)
+		if Env.ImportBusy or Env._testsRunning or not State.Running then return false end
+		local valid, cat, plan, count = pcall(parseCategory, raw)
+		if not valid then return false end
+		if cat == "Keybinds" then
+			Env.EndHolds()
+			if Runtime.ApplyKeybinds(plan, false) ~= 0 then return false end
+			Runtime.MarkUIDirty()
+		else
+			local undo = {}
+			Env.ImportBusy = true
+			local ok, reason = pcall(function()
+				for _, entry in ipairs(plan.entries) do
+					local widget = entry.widget
+					local previous = widget.Get()
+					if previous ~= entry.value then
+						table.insert(undo, { widget, previous })
+						assert(Env.SetChecked(widget, entry.value))
+					end
+				end
+			end)
+			if not ok then
+				local restored = true
+				for i = #undo, 1, -1 do
+					local success, result = pcall(Env.SetChecked, undo[i][1], undo[i][2])
+					if not success or not result then restored = false end
+				end
+				Env.ImportBusy = false
+				Runtime.Log("WARN", "Kategorieimport · " .. tostring(reason))
+				if not restored then Env.MarkProfileDirty(true, "error") end
+				return false
+			end
+			Env.ImportBusy = false
+		end
+		if count > 0 then Env.MarkProfileDirty(true, "dirty") end
+		return true, cat, count
+	end
+
 	sharingBox:ButtonRow({
 		{
 			Text = "Export Share-Code",
 			OnClick = function()
-				local payload = { T = {}, S = {}, D = {}, K = {} }
-				if shareCat == "Keybinds" then
-					for _, item in ipairs(Env.CustomKeybinds) do
-						if item.Key and item.ConfigKey then
-							payload.K[item.ConfigKey] = Runtime.BindingName(item.Key, item.Modifier)
-						end
-					end
-				else
-					local prefix = shareCat .. "_"
-					for k, w in pairs(Env.AllTogglesMap) do
-						if k:sub(1, #prefix) == prefix and w.Get then
-							payload.T[k] = w.Get()
-						end
-					end
-					for k, w in pairs(Env.AllSlidersMap) do
-						if k:sub(1, #prefix) == prefix and w.Get then
-							payload.S[k] = w.Get()
-						end
-					end
-					for k, w in pairs(Env.AllDropdownsMap) do
-						if k:sub(1, #prefix) == prefix and w.Get then
-							payload.D[k] = w.Get()
-						end
-					end
-				end
-				local okE, jsonStr = pcall(function()
-					return Svc.Http:JSONEncode(payload)
-				end)
-				if not okE or type(jsonStr) ~= "string" then
+				local ok, code = pcall(exportCategory, shareCat)
+				if not ok then
 					Notify("Share-Code", "Export fehlgeschlagen.", "Warn")
 					return
 				end
-				local code = "GP60C:" .. shareCat .. ":" .. b64Encode(jsonStr)
 				shareBox.Text = code
-				if Exec and Exec.Copy then
-					Exec.Copy(code)
+				if Exec.Copy(code) then
+					Notify("Share-Code", Env.T("ShareExported"), "Success")
+				else
+					Env.TryShowText("Share-Code · Strg+A und Strg+C", code)
 				end
-				Notify("Share-Code", Env.T("ShareExported"), "Success")
 			end,
 		},
 		{
 			Text = "Import Share-Code",
 			OnClick = function()
-				local raw = (shareBox.Text or ""):gsub("%s+", "")
-				local cat, b64 = raw:gsub("^GP57:", "GP60C:"):gsub("^GP5[89]C:", "GP60C:"):match("^GP60C:([%a]+):(.+)$")
-				if not cat or not b64 then
+				local applied, cat, count = importCategory(shareBox.Text)
+				if not applied then
 					Notify("Share-Code", Env.T("ShareInvalid"), "Warn")
 					return
 				end
-				local okDec, decodedJson = pcall(b64Decode, b64)
-				local okJ, tbl = pcall(function()
-					return Svc.Http:JSONDecode(decodedJson)
-				end)
-				if not okDec or not okJ or type(tbl) ~= "table" then
-					Notify("Share-Code", Env.T("ShareInvalid"), "Warn")
-					return
-				end
-				local applied = 0
-				for k, v in pairs(tbl.T or {}) do
-					local w = GP.Runtime.ResolveWidget(Env.AllTogglesMap, k, GP.Version.ProfileSchema)
-					if w and Env.ApplyWidgetChange(w, v, { Silent = true }) then
-						applied += 1
-					end
-				end
-				for k, v in pairs(tbl.S or {}) do
-					local w = GP.Runtime.ResolveWidget(Env.AllSlidersMap, k, GP.Version.ProfileSchema)
-					if w and Env.ApplyWidgetChange(w, v, { Silent = true }) then
-						applied += 1
-					end
-				end
-				for k, v in pairs(tbl.D or {}) do
-					local w = Env.AllDropdownsMap[k]
-					if w and Env.ApplyWidgetChange(w, v, { Silent = true }) then
-						applied += 1
-					end
-				end
-				if tbl.K and next(tbl.K) then
-					Runtime.ApplyKeybinds({ Version = GP.Version.ProfileSchema, ToggleBinds = tbl.K }, false)
-					applied += 1
-				end
-				Notify("Share-Code", Env.T("ShareImported") .. cat .. " (" .. tostring(applied) .. ")", "Success")
+				Notify("Share-Code", Env.T("ShareImported") .. cat .. " (" .. tostring(count) .. ")", "Success")
 			end,
 		},
 	})
 
-	Env.RegisterCleanup("ThemesCleanup", function()
-		if #Env.Waypoints > 0 then
-			pcall(saveWaypointsToDisk, true)
-		end
-	end)
 end
 
 local function loadModule(pathParts)
@@ -40825,7 +41148,7 @@ do
 				return true
 			end
 			local fs = fsOverride or Exec
-			local isTest = (fsOverride ~= nil) or (type(opts) == "table" and opts.IsTest == true)
+			local isTest = (fsOverride ~= nil and fsOverride ~= Exec) or (type(opts) == "table" and opts.IsTest == true)
 			if not fs or not fs.HasFS or not Refs.Win then
 				return false
 			end
@@ -43866,6 +44189,9 @@ do
 		if not okBoot then
 			warn("[GamePro Bootstrap] " .. tostring(bootRes))
 		end
+		if Env.ReportChecksumStatus then
+			pcall(Env.ReportChecksumStatus)
+		end
 	end
 end
 
@@ -46287,6 +46613,8 @@ do
 		link(input.InputEnded, release)
 		link(input.InputBegan, function(i, gpe)
 			X.last = os.clock()
+			if E.BindingToggleObj or E.BindingExtraBtn or not S.Running then return end
+			if i.KeyCode == GP.Brand.ToggleKey or i.KeyCode == Enum.KeyCode.RightShift then return end
 			if X.shot and (i.KeyCode == Enum.KeyCode.Escape or i.KeyCode == Enum.KeyCode.F3) then
 				leaveShot()
 				return
@@ -46507,3 +46835,52 @@ do
 		warn("V60: " .. tostring(why))
 	end
 end
+
+--[[
+Änderungen in GamePro 60.1.0 für PC
+
+• Start und Bedienung
+  Das Skript prüft den Client-Kontext und wartet auf den lokalen Spieler. Beim Entfernen der
+  Hauptoberfläche wird die Sitzung aufgeräumt. Strg+K und Strg+Umschalt+K sind getrennt.
+  Sprachmenüs werden gemeinsam aktualisiert. Die DevSuite behält ihre eigenen Meldungstexte.
+
+• Laufzeit
+  Der Schalter für Schadenszahlen nutzt beim Ausschalten dieselbe lokale Tabelle wie die Anzeige.
+  Bei Gehgeschwindigkeit und Sprungkraft werden Rundungsabweichungen bis 0,05 zum Standardwert
+  zurückgeführt. Änderungen von mehr als 0,05 bleiben als eigene Einstellung erhalten.
+
+• Einstellungen und Profile
+  Startmodus, Sprache und Prüfsummenmodus verwenden eine gemeinsame, überprüfte Speicherfunktion.
+  Globale Einstellungen werden nicht mehr durch importierte Profile umgestellt. Unlesbare
+  Einstellungen werden nicht überschrieben. Im manuellen Modus gibt es ohne aktives Profil
+  keinen automatischen Speicherort. Umbenennen, Favoriten und Löschen prüfen den Profilindex.
+  Fehler beim Speichern und Zurücklesen werden gemeldet.
+
+• Prüfsummen und Wiederherstellung
+  Der Warnmodus lässt das Laden mit Warnung zu. Der Ablehnungsmodus weist fehlerhafte vorhandene
+  Prüfsummen zurück. Ältere Dateien ohne Prüfsumme bleiben lesbar. Das Abschalten der Prüfung
+  löscht keine Sammlung vorhandener Prüfsummen. Eine geänderte Datei verliert nur ihre eigene
+  veraltete Prüfsumme. Sitzungen mit Unterstrichen werden anhand der Sitzungsdateien zugeordnet.
+  Bei mehreren erkannten Abstürzen hat die zuletzt aktive Sitzung Vorrang.
+
+• Wegpunkte
+  Wegpunkte werden vor dem Leeren der Liste gesichert. Die neue Speicherung nutzt das vorhandene
+  Set-Format mit Drehung, Farbe, Gruppe, Sichtbarkeit und Slot. Ältere Pos/Color-Dateien bleiben
+  lesbar. Beim Laden wird der gesamte Satz geprüft. Vor dem Ersetzen vorhandener Punkte erscheint
+  eine Rückfrage. Nach dem Löschen bleibt die automatische Speicherung bis zum nächsten manuellen
+  Speichern oder Laden aus. Bei fehlendem Dateizugriff stehen JSON-Import und -Export zur Verfügung.
+
+• Austausch und Diagnose
+  Profile, Designs und Kategorien verwenden eine gemeinsame Base64-Verarbeitung. Kategoriecodes
+  werden vor der Übernahme auf Typ, Werte und Zugehörigkeit geprüft. Tasten behalten ihren
+  Halte- oder Umschaltmodus. Der Sitzungsbericht im Eingabefeld wird nicht auf 2048 Bytes gekürzt.
+
+• Selbsttests
+  Die Profiltests verwenden einen temporären Schalter mit regulärem Schema und eine eigene
+  Speicherumgebung. Die Tests sichern unter anderem Verlauf, Leistungsprofil, Beleuchtung und
+  Sitzungsstatus. Der Profilvergleich prüft die Inhalte und die Rücknahme geänderter Werte.
+
+Die Versionskennung V60 und das Profilformat 7 bleiben zur Kompatibilität erhalten.
+Dateifunktionen hängen von der jeweiligen Umgebung ab. Die eingebauten Tests ersetzen keinen
+Praxistest in einem eigenen Roblox-Studio-Projekt mit echten Figuren, Eingaben und Serverdiensten.
+]]
