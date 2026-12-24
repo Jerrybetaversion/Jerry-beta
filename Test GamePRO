@@ -1,6 +1,6 @@
 --!strict
--- GamePro 62.0.0 | PC | Luau | Ein-Datei-Version für eigene bzw. autorisierte Roblox-Projekte
--- V62 Upgrade: Per-Type Notification-System (Icons, 10 Animationen, Grouping, History-Panel, Position, Theme-Sync, Colorblind), Anti-Void Fix & bereinigte CategoryMap.
+-- GamePro 63.0.0 | PC | Luau | Ein-Datei-Version für eigene bzw. autorisierte Roblox-Projekte
+-- V63 Upgrade: Vollstaendiges Notification-System (Case-Insensitive Resolver, Drag-to-Dismiss, DND-Queue, Sound-Pool, DE/EN Typ-Titel, Colorblind-Modi, Stack-Limit, JSON-Export & 11-Typen-Schnelltest) + 4-Ecken CompactDock.
 -- Als LocalScript auf dem Client einsetzen, z. B. unter StarterPlayerScripts.
 -- F2 öffnet die Liste, Strg+L die Tastaturliste und Strg+K die Suche.
 -- Rechte Strg- oder Umschalttaste öffnet das Menü. Ende setzt zurück, Entf beendet die Sitzung.
@@ -43,7 +43,7 @@ type HudRegistry = { [GuiObject]: boolean }
 -- ============================================================================
 
 local Version = {
-	Major = 62,
+	Major = 63,
 	Minor = 0,
 	Patch = 0,
 	Name = "GamePro",
@@ -2021,11 +2021,14 @@ local State = {
 	DiscordWebhookUrl = "",
 	DiscordWebhookMinSeverity = "High",
 	ScreenshotOnDetection = false,
-	-- V62 Notifications
+	-- V63 Notifications
 	ToastPosition = "Top-Right", -- "Top-Right" | "Bottom-Right" | "Top-Center"
 	ToastThemeSync = true,
 	ToastClickAction = true,
-	ToastSoundPerType = true,
+	ToastSoundPerType = false, -- Default false bis eigene SoundIds hinterlegt sind
+	ToastDragDismiss = true,
+	ToastDndQueue = true,
+	ToastMaxStack = 4,
 }
 
 local Runtime = {}
@@ -7735,8 +7738,16 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 	end)
 
 	-- ============================================================================
-	-- V62 Notification Types - Per-Severity Icon, Color, Sound & Animation
+	-- V63 Notification Types - Per-Severity Icon, DE/EN Title, Sound-Pool & Animation
 	-- ============================================================================
+	local ToastSoundPool: { [string]: string } = {
+		Neutral = "", -- optional: rbxassetid://<ID> fuer Info/Save/Load/History
+		Positive = "", -- optional: rbxassetid://<ID> fuer Success/Recovery
+		Warning = "", -- optional: rbxassetid://<ID> fuer Warn/Combat/Movement
+		Critical = "", -- optional: rbxassetid://<ID> fuer Error/Detection
+	}
+	Env.ToastSoundPool = ToastSoundPool
+
 	local NotifyTypes: { [string]: any } = {
 		Info = {
 			Name = "Info",
@@ -7746,6 +7757,8 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 			Stroke = Color3.fromRGB(45, 70, 120),
 			Animation = "SlideRight",
 			Title = "Hinweis",
+			TitleEN = "Notice",
+			SoundCategory = "Neutral",
 			Category = nil,
 		},
 		Success = {
@@ -7756,6 +7769,8 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 			Stroke = Color3.fromRGB(40, 100, 55),
 			Animation = "BounceIn",
 			Title = "Erfolg",
+			TitleEN = "Success",
+			SoundCategory = "Positive",
 			Category = nil,
 		},
 		Warn = {
@@ -7766,6 +7781,8 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 			Stroke = Color3.fromRGB(120, 80, 20),
 			Animation = "Shake",
 			Title = "Warnung",
+			TitleEN = "Warning",
+			SoundCategory = "Warning",
 			Category = nil,
 		},
 		Error = {
@@ -7776,6 +7793,8 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 			Stroke = Color3.fromRGB(120, 30, 30),
 			Animation = "ShakeHard",
 			Title = "Fehler",
+			TitleEN = "Error",
+			SoundCategory = "Critical",
 			Category = "Tools",
 		},
 		Detection = {
@@ -7786,6 +7805,8 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 			Stroke = Color3.fromRGB(35, 90, 120),
 			Animation = "Pulse",
 			Title = "Erkennung",
+			TitleEN = "Detection",
+			SoundCategory = "Critical",
 			Category = "Schutz",
 		},
 		Recovery = {
@@ -7796,6 +7817,8 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 			Stroke = Color3.fromRGB(50, 100, 55),
 			Animation = "ScaleIn",
 			Title = "Wiederherstellung",
+			TitleEN = "Recovery",
+			SoundCategory = "Positive",
 			Category = "Schutz",
 		},
 		Save = {
@@ -7806,6 +7829,8 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 			Stroke = Color3.fromRGB(45, 90, 50),
 			Animation = "SlideDown",
 			Title = "Gespeichert",
+			TitleEN = "Saved",
+			SoundCategory = "Neutral",
 			Category = "Tools",
 		},
 		Load = {
@@ -7816,6 +7841,8 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 			Stroke = Color3.fromRGB(40, 70, 120),
 			Animation = "SlideUp",
 			Title = "Geladen",
+			TitleEN = "Loaded",
+			SoundCategory = "Neutral",
 			Category = "Tools",
 		},
 		Combat = {
@@ -7826,6 +7853,8 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 			Stroke = Color3.fromRGB(120, 55, 85),
 			Animation = "ScaleIn",
 			Title = "Combat",
+			TitleEN = "Combat",
+			SoundCategory = "Warning",
 			Category = "Combat",
 		},
 		Movement = {
@@ -7836,6 +7865,8 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 			Stroke = Color3.fromRGB(35, 80, 110),
 			Animation = "SlideLeft",
 			Title = "Movement",
+			TitleEN = "Movement",
+			SoundCategory = "Warning",
 			Category = "Combat",
 		},
 		History = {
@@ -7846,70 +7877,106 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 			Stroke = Color3.fromRGB(60, 60, 80),
 			Animation = "FadeIn",
 			Title = "Verlauf",
+			TitleEN = "History",
+			SoundCategory = "Neutral",
 			Category = nil,
 		},
-		-- Aliase fuer vorhandene Aufrufer
-		info = "Info",
-		success = "Success",
-		warn = "Warn",
-		warning = "Warn",
-		error = "Error",
-		alert = "Error",
-		Alert = "Error",
-		detection = "Detection",
-		recovery = "Recovery",
-		save = "Save",
-		load = "Load",
-		combat = "Combat",
-		movement = "Movement",
-		history = "History",
 	}
 	Env.NotifyTypes = NotifyTypes
+
+	local SEVERITY_CANONICAL: { [string]: string } = {
+		info = "Info",
+		notice = "Info",
+		warn = "Warn",
+		warning = "Warn",
+		success = "Success",
+		ok = "Success",
+		error = "Error",
+		alert = "Error",
+		fail = "Error",
+		detection = "Detection",
+		detect = "Detection",
+		recovery = "Recovery",
+		recover = "Recovery",
+		combat = "Combat",
+		movement = "Movement",
+		move = "Movement",
+		history = "History",
+		undo = "History",
+		redo = "History",
+		save = "Save",
+		saved = "Save",
+		load = "Load",
+		loaded = "Load",
+	}
 
 	local function resolveNotifyType(severity: any)
 		if type(severity) ~= "string" then
 			return NotifyTypes.Info
 		end
-		local key = severity:match("^%s*(.-)%s*$")
-		local entry = NotifyTypes[key] or NotifyTypes[string.lower(key or "")]
-		if type(entry) == "string" then
-			entry = NotifyTypes[entry]
+		local key = severity:gsub("^%s+", ""):gsub("%s+$", "")
+		local canonical = SEVERITY_CANONICAL[string.lower(key)]
+		if canonical and NotifyTypes[canonical] then
+			return NotifyTypes[canonical]
 		end
-		return entry or NotifyTypes.Info
+		return NotifyTypes[key] or NotifyTypes.Info
 	end
 
 	local function resolveToastColors(info: any)
 		local accent = info.Accent
 		local bg = info.BG
 		local st = info.Stroke
-		-- Colorblind-Modus fuer Toasts
+		-- V63 Colorblind-Modi fuer Toasts (exakte Zuordnung)
 		local cb = State.ColorblindMode
-		if cb == "Deuteranopia" or cb == "Protanopia" then
+		if cb == "Deuteranopia" then
+			-- Gruen -> Blau, Rot -> Orange
 			if info.Name == "Success" or info.Name == "Save" or info.Name == "Recovery" then
 				accent = Color3.fromRGB(86, 180, 233)
 				bg = Color3.fromRGB(18, 36, 48)
 				st = Color3.fromRGB(45, 95, 130)
 			elseif info.Name == "Error" or info.Name == "Warn" then
-				accent = Color3.fromRGB(213, 94, 0)
-				bg = Color3.fromRGB(48, 24, 10)
-				st = Color3.fromRGB(130, 65, 20)
+				accent = Color3.fromRGB(230, 126, 34)
+				bg = Color3.fromRGB(48, 26, 12)
+				st = Color3.fromRGB(130, 70, 24)
+			end
+		elseif cb == "Protanopia" then
+			-- Gruen -> Gelb, Rot -> Braun
+			if info.Name == "Success" or info.Name == "Save" or info.Name == "Recovery" then
+				accent = Color3.fromRGB(240, 228, 66)
+				bg = Color3.fromRGB(44, 42, 16)
+				st = Color3.fromRGB(120, 112, 34)
+			elseif info.Name == "Error" or info.Name == "Warn" then
+				accent = Color3.fromRGB(168, 108, 60)
+				bg = Color3.fromRGB(40, 26, 16)
+				st = Color3.fromRGB(108, 68, 36)
 			end
 		elseif cb == "Tritanopia" then
-			if info.Name == "Success" or info.Name == "Save" then
+			-- Blau -> Gruen, Gelb -> Pink
+			if info.Name == "Info" or info.Name == "Load" or info.Name == "Detection" or info.Name == "Movement" then
 				accent = Color3.fromRGB(0, 158, 115)
-			elseif info.Name == "Error" or info.Name == "Warn" then
-				accent = Color3.fromRGB(213, 94, 0)
+				bg = Color3.fromRGB(16, 42, 34)
+				st = Color3.fromRGB(35, 105, 82)
+			elseif info.Name == "Warn" then
+				accent = Color3.fromRGB(238, 130, 185)
+				bg = Color3.fromRGB(46, 22, 36)
+				st = Color3.fromRGB(128, 58, 96)
 			end
 		end
-		-- Theme-Sync
-		if State.ToastThemeSync and typeof(Colors.WindowBg) == "Color3" then
-			bg = bg:Lerp(Colors.WindowBg, 0.35)
-			st = st:Lerp(Colors.Stroke, 0.25)
+		-- Theme-Sync mit aktivem Theme
+		if State.ToastThemeSync then
+			local themeBg = Colors.WindowBg
+			local themeStroke = Colors.Stroke
+			if typeof(themeBg) == "Color3" then
+				bg = bg:Lerp(themeBg, 0.35)
+			end
+			if typeof(themeStroke) == "Color3" then
+				st = st:Lerp(themeStroke, 0.25)
+			end
 		end
 		return accent, bg, st
 	end
 
-	-- V62 Notification Animations
+	-- V63 Notification Animations (alle 10 nicht-blockierend)
 	local NotifyAnimations: { [string]: (Frame, any) -> () } = {}
 	local function nTween(obj: Instance, duration: number, style: Enum.EasingStyle, dir: Enum.EasingDirection, props: { [string]: any })
 		local d = math.max(0, duration * (Env.UIMotionFactor or 1))
@@ -8069,6 +8136,12 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 		if not card or not card.Parent then
 			return
 		end
+		if type(entry) == "table" then
+			if entry.Dismissed then
+				return
+			end
+			entry.Dismissed = true
+		end
 		local list = Env.ToastCards or {}
 		local idx = table.find(list, entry)
 		if idx then
@@ -8076,7 +8149,7 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 		end
 		local t = nTween(card, 0.20, Enum.EasingStyle.Quad, Enum.EasingDirection.In, {
 			BackgroundTransparency = 1,
-			Position = card.Position + UDim2.new(0, 36, 0, 0),
+			Position = card.Position + UDim2.new(0, 40, 0, 0),
 		})
 		if t then
 			t.Completed:Connect(function()
@@ -8106,41 +8179,77 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 		end
 	end
 
+	Env._NotifyHistory = Env._NotifyHistory or {}
+	Env._DndNotifyQueue = Env._DndNotifyQueue or {}
+
 	local function Notify(title, msg, nType, opts)
-		if not State.Running or State.Streamproof then
+		if not State.Running then
 			return nil
 		end
 		opts = type(opts) == "table" and opts or {}
 		local info = resolveNotifyType(nType or "Info")
 		local sevName = info.Name or "Info"
-		title = tostring(title or info.Title or "GamePro")
-		msg = tostring(msg or "")
+		local defaultTitle = (Env.Lang == "EN" and info.TitleEN) or info.Title or "GamePro"
+		local titleStr = (title ~= nil and tostring(title) ~= "") and tostring(title) or defaultTitle
+		local msgStr = (msg ~= nil) and tostring(msg) or ""
 		if Env.LocalText then
-			title = Env.LocalText(title)
-			msg = Env.LocalText(msg)
+			titleStr = Env.LocalText(titleStr)
+			msgStr = Env.LocalText(msgStr)
 		end
+		local icon = opts.Icon or info.Icon or "ⓘ"
+		local ts = os.date("%H:%M:%S")
+
+		-- Ring-Buffer Env._NotifyHistory (max 50) & NoticeHistory immer pflegen (auch bei DND/Testing)
+		Env._NotifyHistory = Env._NotifyHistory or {}
+		table.insert(Env._NotifyHistory, 1, {
+			Time = ts,
+			Title = titleStr,
+			Message = msgStr,
+			Severity = sevName,
+			Icon = icon,
+		})
+		while #Env._NotifyHistory > 50 do
+			table.remove(Env._NotifyHistory)
+		end
+
 		Env.NoticeHistory = Env.NoticeHistory or {}
-		table.insert(Env.NoticeHistory, tostring(title) .. ": " .. tostring(msg))
-		if #Env.NoticeHistory > 50 then
+		table.insert(Env.NoticeHistory, titleStr .. ": " .. msgStr)
+		while #Env.NoticeHistory > 50 do
 			table.remove(Env.NoticeHistory, 1)
 		end
-		if Env.DoNotDisturb and (sevName == "Info" or sevName == "Success" or sevName == "History") then
-			return nil
-		end
-		if Env.Studio60 and Env.Studio60.notice and pcall(Env.Studio60.notice, title, msg, sevName) then
+
+		-- Bei Testing oder Streamproof kein UI-Render (nur Log/History)
+		if Env.Testing or State.Streamproof then
 			return nil
 		end
 
-		-- Notification Log + Toast-Gruppierung (x2, x3 bei identischem Treffer innerhalb 4s)
+		-- DoNotDisturb: Log-Eintrag behalten + optional in DND-Queue merken
+		if Env.DoNotDisturb then
+			if State.ToastDndQueue and not opts._fromDndFlush then
+				Env._DndNotifyQueue = Env._DndNotifyQueue or {}
+				table.insert(Env._DndNotifyQueue, { Title = titleStr, Msg = msgStr, Type = sevName, Opts = opts })
+				while #Env._DndNotifyQueue > 20 do
+					table.remove(Env._DndNotifyQueue, 1)
+				end
+			end
+			return nil
+		end
+
+		if Env.Studio60 and Env.Studio60.notice and pcall(Env.Studio60.notice, titleStr, msgStr, sevName) then
+			return nil
+		end
+
+		-- Notification Log + Toast-Gruppierung (identische Meldung innerhalb 2.5s -> xN + kurzes Pulse)
 		Env.NotificationLog = Env.NotificationLog or {}
-		local dedupKey = sevName .. "|" .. title .. "|" .. msg
+		local dedupKey = sevName .. "|" .. titleStr .. "|" .. msgStr
 		local topEntry = Env.NotificationLog[1]
-		if topEntry and topEntry.Key == dedupKey and (os.clock() - (topEntry.Clock or 0)) < 4 then
+		if topEntry and topEntry.Key == dedupKey and (os.clock() - (topEntry.Clock or 0)) < 2.5 then
 			topEntry.Count = (topEntry.Count or 1) + 1
 			topEntry.Clock = os.clock()
-			topEntry.Time = os.date("%H:%M:%S")
+			topEntry.Time = ts
 			if topEntry.Card and topEntry.Card.Parent and topEntry.TitleLabel then
-				topEntry.TitleLabel.Text = string.format("%s (×%d)", title, topEntry.Count)
+				topEntry.TitleLabel.Text = string.format("%s (×%d)", titleStr, topEntry.Count)
+				pcall(NotifyAnimations.Pulse, topEntry.Card, info)
 				if Env.RefreshNotifCenter then
 					pcall(Env.RefreshNotifCenter)
 				end
@@ -8152,16 +8261,16 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 		else
 			table.insert(Env.NotificationLog, 1, {
 				Key = dedupKey,
-				Title = title,
-				Msg = msg,
+				Title = titleStr,
+				Msg = msgStr,
 				Type = sevName,
-				Icon = opts.Icon or info.Icon,
-				Time = os.date("%H:%M:%S"),
+				Icon = icon,
+				Time = ts,
 				Clock = os.clock(),
 				Count = 1,
 				Read = false,
 			})
-			if #Env.NotificationLog > 60 then
+			while #Env.NotificationLog > 50 do
 				table.remove(Env.NotificationLog)
 			end
 			local unread = 0
@@ -8181,7 +8290,8 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 				table.remove(list, i)
 			end
 		end
-		while #list >= (CONSTANTS.TOAST_MAX or 4) do
+		local maxStack = math.clamp(math.floor(State.ToastMaxStack or CONSTANTS.TOAST_MAX or 4), 1, 8)
+		while #list >= maxStack do
 			local oldest = table.remove(list, 1)
 			local c = (type(oldest) == "table" and oldest.Card) or oldest
 			if c and c.Parent then
@@ -8190,7 +8300,6 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 		end
 
 		local accentCol, bgCol, strokeCol = resolveToastColors(info)
-		local icon = opts.Icon or info.Icon or "ⓘ"
 		local animationName = opts.Animation or info.Animation or "FadeIn"
 
 		local card = Instance.new("Frame")
@@ -8235,7 +8344,7 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 		titleLabel.Size = UDim2.new(1, -82, 0, 18)
 		titleLabel.Position = UDim2.new(0, 56, 0, 7)
 		titleLabel.BackgroundTransparency = 1
-		titleLabel.Text = title
+		titleLabel.Text = titleStr
 		titleLabel.Font = Enum.Font.GothamBold
 		titleLabel.TextSize = 12
 		titleLabel.TextColor3 = accentCol
@@ -8247,7 +8356,7 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 		msgLabel.Size = UDim2.new(1, -66, 0, 30)
 		msgLabel.Position = UDim2.new(0, 56, 0, 25)
 		msgLabel.BackgroundTransparency = 1
-		msgLabel.Text = msg
+		msgLabel.Text = msgStr
 		msgLabel.Font = Enum.Font.Gotham
 		msgLabel.TextSize = 10
 		msgLabel.TextColor3 = Color3.fromRGB(215, 218, 232)
@@ -8257,7 +8366,7 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 
 		-- Progress-Bar fuer Auto-Dismiss
 		local dur = opts.Duration or Env.ToastTime or 2.3
-		if #msg > 40 then
+		if #msgStr > 40 then
 			dur += 0.8
 		end
 		local progBg = Instance.new("Frame", card)
@@ -8273,7 +8382,7 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 		corner(progFill, 2)
 		nTween(progFill, dur, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, { Size = UDim2.fromScale(0, 1) })
 
-		local entry = { Card = card, Info = info, Created = os.clock(), TitleLabel = titleLabel }
+		local entry = { Card = card, Info = info, Created = os.clock(), TitleLabel = titleLabel, Dismissed = false }
 		table.insert(list, entry)
 		if Env.NotificationLog[1] then
 			Env.NotificationLog[1].Card = card
@@ -8288,25 +8397,68 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 		dismissBtn.Font = Enum.Font.GothamBold
 		dismissBtn.TextSize = 14
 		dismissBtn.TextColor3 = Colors.TextMuted
+		dismissBtn.ZIndex = card.ZIndex + 2
 		dismissBtn.MouseButton1Click:Connect(function()
 			dismissToast(entry)
 		end)
 
-		-- Klick -> Aktion (z.B. Configs/Schutz/Combat Tab oeffnen)
+		-- Klick -> Aktion + V63 Drag-to-Dismiss
 		local clickLayer = Instance.new("TextButton", card)
 		clickLayer.Name = "ClickAction"
 		clickLayer.Size = UDim2.new(1, -26, 1, 0)
 		clickLayer.BackgroundTransparency = 1
 		clickLayer.Text = ""
-		clickLayer.ZIndex = card.ZIndex
-		clickLayer.MouseButton1Click:Connect(function()
-			if not State.ToastClickAction then
+		clickLayer.ZIndex = card.ZIndex + 1
+
+		local dragStartX = nil
+		local dragOriginPos = nil
+		local wasDragged = false
+		clickLayer.InputBegan:Connect(function(inp)
+			if not State.ToastDragDismiss then
 				return
 			end
-			if type(opts.OnClick) == "function" then
-				Runtime.Safe("ToastClick", opts.OnClick)
-			elseif info.Category then
-				openCategoryByName(info.Category)
+			if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+				dragStartX = inp.Position.X
+				dragOriginPos = card.Position
+				wasDragged = false
+				DragController.Start(inp, function(cur)
+					if not card.Parent or not dragStartX or not dragOriginPos then
+						return
+					end
+					local dx = cur.Position.X - dragStartX
+					if math.abs(dx) > 8 then
+						wasDragged = true
+					end
+					card.Position = UDim2.new(dragOriginPos.X.Scale, dragOriginPos.X.Offset + dx, dragOriginPos.Y.Scale, dragOriginPos.Y.Offset)
+					card.BackgroundTransparency = math.clamp(math.abs(dx) / 160, 0, 0.85)
+				end, function()
+					if not card.Parent or not dragStartX or not dragOriginPos then
+						return
+					end
+					local dx = card.Position.X.Offset - dragOriginPos.X.Offset
+					dragStartX = nil
+					if math.abs(dx) >= 75 then
+						dismissToast(entry)
+					else
+						nTween(card, 0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, {
+							Position = dragOriginPos,
+							BackgroundTransparency = 0,
+						})
+					end
+				end)
+			end
+		end)
+		clickLayer.MouseButton1Click:Connect(function()
+			if wasDragged then
+				wasDragged = false
+				return
+			end
+			if State.ToastClickAction then
+				if type(opts.OnClick) == "function" then
+					Runtime.Safe("ToastClick", opts.OnClick)
+				elseif info.Category then
+					openCategoryByName(info.Category)
+				end
 			end
 			dismissToast(entry)
 		end)
@@ -8315,9 +8467,10 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 		local animFn = NotifyAnimations[animationName] or NotifyAnimations.FadeIn
 		pcall(animFn, card, info)
 
-		-- Sound pro Typ (nur wenn UISounds aktiv)
+		-- Sound pro Typ aus Sound-Pool (nur wenn UISounds & ToastSoundPerType aktiv)
 		if State.UISounds and State.ToastSoundPerType then
-			local soundId = opts.Sound or info.Sound
+			local poolId = info.SoundCategory and ToastSoundPool[info.SoundCategory] or ""
+			local soundId = opts.Sound or info.Sound or poolId
 			if type(soundId) == "string" and soundId ~= "" then
 				pcall(function()
 					local s = Instance.new("Sound")
@@ -8326,7 +8479,9 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 					s.Parent = card
 					s:Play()
 					s.Ended:Connect(function()
-						s:Destroy()
+						if s and s.Parent then
+							s:Destroy()
+						end
 					end)
 				end)
 			end
@@ -8345,6 +8500,28 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 
 		return entry
 	end
+
+	function Env.FlushDndNotifyQueue()
+		local q = Env._DndNotifyQueue
+		if not q or #q == 0 or Env.DoNotDisturb then
+			return 0
+		end
+		local snapshot = table.clone(q)
+		table.clear(q)
+		task.spawn(function()
+			for _, item in ipairs(snapshot) do
+				if not State.Running or Env.DoNotDisturb then
+					break
+				end
+				local o = type(item.Opts) == "table" and table.clone(item.Opts) or {}
+				o._fromDndFlush = true
+				Notify(item.Title, item.Msg, item.Type, o)
+				task.wait(0.35)
+			end
+		end)
+		return #snapshot
+	end
+
 	Env.Notify = Notify
 	task.delay(1.5, function()
 		if not State.Running then
@@ -10270,6 +10447,9 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 		end))
 		CreateToggle(UI.setContent, "Do-Not-Disturb (Quiet Toasts)", false, function(s)
 			Env.DoNotDisturb = s
+			if not s and Env.FlushDndNotifyQueue then
+				Env.FlushDndNotifyQueue()
+			end
 		end, { Gear = false })
 		CreateToggle(UI.setContent, "Auto-Save (Periodic)", false, function(s)
 			Env.AutoSaveEnabled = s
@@ -42968,12 +43148,15 @@ __BUNDLE_MODULES["features/v61_qol_perf"] = function(GP: GameProContext)
 		end
 		local side = State.CompactDockSide or "Top-Right"
 		UI.mainContainer.Size = UDim2.fromOffset(640, 440)
-		if side == "Left" then
-			UI.mainContainer.AnchorPoint = Vector2.new(0, 0.5)
-			UI.mainContainer.Position = UDim2.new(0, 14, 0.5, 0)
-		elseif side == "Right" then
-			UI.mainContainer.AnchorPoint = Vector2.new(1, 0.5)
-			UI.mainContainer.Position = UDim2.new(1, -14, 0.5, 0)
+		if side == "Top-Left" then
+			UI.mainContainer.AnchorPoint = Vector2.new(0, 0)
+			UI.mainContainer.Position = UDim2.new(0, 14, 0, 14)
+		elseif side == "Bottom-Left" then
+			UI.mainContainer.AnchorPoint = Vector2.new(0, 1)
+			UI.mainContainer.Position = UDim2.new(0, 14, 1, -14)
+		elseif side == "Bottom-Right" then
+			UI.mainContainer.AnchorPoint = Vector2.new(1, 1)
+			UI.mainContainer.Position = UDim2.new(1, -14, 1, -14)
 		else
 			UI.mainContainer.AnchorPoint = Vector2.new(1, 0)
 			UI.mainContainer.Position = UDim2.new(1, -14, 0, 14)
@@ -43243,7 +43426,7 @@ __BUNDLE_MODULES["features/v61_qol_perf"] = function(GP: GameProContext)
 	local gIface = SubIfaceRef:AddGroupbox("Right", "D", "Barrierefreiheit, Dock-Modus & Tooltips")
 	gIface:Dropdown("Colorblind-Modus", { "Off", "Deuteranopia", "Protanopia", "Tritanopia" }, 1, applyColorblindMode)
 	gIface:Toggle("Kompakt-Modus (Dockable Panel)", false, applyCompactDock, { Gear = false })
-	gIface:Dropdown("Dock-Position", { "Top-Right", "Left", "Right" }, 1, function(val)
+	gIface:Dropdown("Dock-Position", { "Top-Right", "Top-Left", "Bottom-Right", "Bottom-Left" }, 1, function(val)
 		State.CompactDockSide = val
 		if State.CompactDockMode then
 			applyCompactDock(true)
@@ -43255,13 +43438,16 @@ __BUNDLE_MODULES["features/v61_qol_perf"] = function(GP: GameProContext)
 			attachGlobalTooltips()
 		end
 	end, { Gear = false })
-	-- V62 Notification-System Einstellungen & History-Panel
-	local gNotifV62 = SubIfaceRef:AddGroupbox("Left", "I", "V62 Notifications & History")
+	-- V63 Notification-System Einstellungen & History-Panel
+	local gNotifV62 = SubIfaceRef:AddGroupbox("Left", "I", "Notifications & History")
 	gNotifV62:Dropdown("Toast-Position", { "Top-Right", "Bottom-Right", "Top-Center" }, 1, function(val)
 		State.ToastPosition = val
 		if Env.RepositionToasts then
 			Env.RepositionToasts()
 		end
+	end)
+	gNotifV62:Slider("Toast Stack-Limit", 1, 8, 4, "", function(v)
+		State.ToastMaxStack = v
 	end)
 	gNotifV62:Toggle("Toast Theme-Sync", true, function(s)
 		State.ToastThemeSync = s
@@ -43269,7 +43455,13 @@ __BUNDLE_MODULES["features/v61_qol_perf"] = function(GP: GameProContext)
 	gNotifV62:Toggle("Toast Klick-Aktion (Tab oeffnen)", true, function(s)
 		State.ToastClickAction = s
 	end, { Gear = false, KeepOnDisarm = true })
-	gNotifV62:Toggle("Toast Sound pro Typ", true, function(s)
+	gNotifV62:Toggle("Toast Drag-to-Dismiss (Wegwischen)", true, function(s)
+		State.ToastDragDismiss = s
+	end, { Gear = false, KeepOnDisarm = true })
+	gNotifV62:Toggle("DND-Queue (Nach DND abspielen)", true, function(s)
+		State.ToastDndQueue = s
+	end, { Gear = false, KeepOnDisarm = true })
+	gNotifV62:Toggle("Toast Sound pro Typ (Sound-Pool)", false, function(s)
 		State.ToastSoundPerType = s
 	end, { Gear = false, KeepOnDisarm = true })
 	local historyFilter = "ALL"
@@ -43326,9 +43518,15 @@ __BUNDLE_MODULES["features/v61_qol_perf"] = function(GP: GameProContext)
 	})
 	gNotifV62:ButtonRow({
 		{
-			Text = "Test Error",
+			Text = "Export History JSON",
 			OnClick = function()
-				Notify("Fehler-Test", "Beispiel fuer ShakeHard-Animation.", "Error")
+				local okE, encoded = pcall(function()
+					return Svc.Http:JSONEncode(Env._NotifyHistory or {})
+				end)
+				if okE and type(encoded) == "string" then
+					Env.TryShowText("Toast-History JSON (Strg+A / Strg+C)", encoded)
+					Notify("Toast-Export", tostring(#(Env._NotifyHistory or {})) .. " Eintraege als JSON exportiert.", "Save")
+				end
 			end,
 		},
 		{
@@ -43337,10 +43535,38 @@ __BUNDLE_MODULES["features/v61_qol_perf"] = function(GP: GameProContext)
 				if Env.NotificationLog then
 					table.clear(Env.NotificationLog)
 				end
+				if Env._NotifyHistory then
+					table.clear(Env._NotifyHistory)
+				end
 				refreshToastHistory()
 			end,
 		},
 	})
+	gNotifV62:FullButton("Schnelltest: Alle 11 Typen + Edge-Case", function()
+		task.spawn(function()
+			local suite = {
+				{ "Info-Test", "Standard-Info-Nachricht.", "Info" },
+				{ "Success-Test", "Profil gespeichert (SHA:" .. tostring(Runtime.SHA256Engine or "luau") .. ").", "Success" },
+				{ "Warn-Test", "Nur Warnung (lowercase-Test).", "warn" },
+				{ "Error-Test", "Konnte nicht gesetzt werden.", "Error" },
+				{ "Detection", "Anti-Fling: @Test 180 studs/s", "Detection" },
+				{ "Recovery", "Position wiederhergestellt.", "Recovery" },
+				{ "Save", "profile.json + SHA256", "Save" },
+				{ "Load", "42/42 Felder geladen", "Load" },
+				{ "Combat", "Ziel erfasst: @Test (42m)", "Combat" },
+				{ "Movement", "Dash ausgeloest", "Movement" },
+				{ "Verlauf", "Rueckgaengig: WalkSpeed 16->24", "History" },
+				{ "Edge", nil, "UnbekannterTyp" },
+			}
+			for _, item in ipairs(suite) do
+				if not State.Running then
+					break
+				end
+				Env.Notify(item[1], item[2], item[3])
+				task.wait(0.32)
+			end
+		end)
+	end)
 	local gStatsDash = SubDashRef:AddGroupbox("Right", "I", "Sitzungs-Statistik Overlay")
 	gStatsDash:Toggle("Statistik-Overlay HUD", false, function(s)
 		State.ShowStatsOverlay = s
@@ -49727,7 +49953,18 @@ do
 end
 
 --[[
-Änderungen in GamePro 62.0.0 für PC
+Änderungen in GamePro 63.0.0 für PC
+
+• Notification-System V63 (Vollstaendige 11-Punkte-Checkliste + V63-Features)
+  - Case-insensitive Severity-Resolver (warn/warning/alert/ok/fail/undo/redo etc.) mit Fallback auf Info.
+  - Toast-Drag-to-Dismiss (Swipe zum Wegwischen), konfigurierbares Stack-Limit (1–8), DND-Queue (spielt verpasste
+    Alerts beim Deaktivieren von Do-Not-Disturb ab), Sound-Pool (4 Kategorien, Default ToastSoundPerType = false).
+  - Toast-Gruppierung mit kurzem Pulse-Feedback beim ×N-Counter-Update, Ring-Buffer Env._NotifyHistory (max 50),
+    JSON-Export der Toast-History, DE/EN Typ-Standardtitel, exakte Colorblind-Farben (Deuteranopia/Protanopia/Tritanopia)
+    und 1-Klick-Schnelltest fuer alle 11 Typen + Edge-Cases unter Personalisation -> Theme & Lang.
+  - CompactDock unterstuetzt jetzt alle 4 Ecken (Top-Right, Top-Left, Bottom-Right, Bottom-Left).
+
+Historie — Änderungen in GamePro 62.0.0 für PC
 
 • Notification-System V62
   - 11 semantische Typen (Info, Success, Warn, Error, Detection, Recovery, Save, Load, Combat, Movement, History)
