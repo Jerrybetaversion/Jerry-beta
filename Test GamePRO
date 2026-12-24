@@ -1,5 +1,5 @@
 --!strict
--- GamePro 61.0.0 | PC | Luau | Ein-Datei-Version für eigene bzw. autorisierte Roblox-Projekte
+-- GamePro 61.1.0 | PC | Luau | Ein-Datei-Version für eigene bzw. autorisierte Roblox-Projekte
 -- V61 Upgrade: Combat+, Visuals+, Movement+, Schutz+, QoL/Performance+, Integration & Native-Crypto/Per-File Rate-Limit.
 -- Als LocalScript auf dem Client einsetzen, z. B. unter StarterPlayerScripts.
 -- F2 öffnet die Liste, Strg+L die Tastaturliste und Strg+K die Suche.
@@ -44,7 +44,7 @@ type HudRegistry = { [GuiObject]: boolean }
 
 local Version = {
 	Major = 61,
-	Minor = 0,
+	Minor = 1,
 	Patch = 0,
 	Name = "GamePro",
 	Platform = "PC",
@@ -355,11 +355,26 @@ do
 			end
 			local cost = willWriteChecksum and 2 or 1
 			if (#perFile + cost) > Exec.WriteLimitPerSecond or (#globalTimes + cost) > (Exec.GlobalWriteLimitPerSecond or 120) then
+				if #perFile == 0 then
+					Exec.WriteTimesByPath[normPath] = nil
+				end
 				return false, "write_rate_limit"
 			end
 			for _ = 1, cost do
 				table.insert(perFile, now)
 				table.insert(globalTimes, now)
+			end
+			-- V61.1: Periodisches Aufraeumen abgelaufener Pfade gegen Memory-Leak
+			if (now - (Exec._lastPathPrune or 0)) >= 15 then
+				Exec._lastPathPrune = now
+				for k, list in pairs(Exec.WriteTimesByPath) do
+					while list[1] and now - list[1] >= 1 do
+						table.remove(list, 1)
+					end
+					if #list == 0 then
+						Exec.WriteTimesByPath[k] = nil
+					end
+				end
 			end
 		end
 		Exec.EnsureFolder()
@@ -1299,9 +1314,6 @@ local Env: { [string]: any } = {
 		["V60 Mobility Suite"] = { Parent = "Tools", Icon = "S" },
 		["V60 Suite"] = { Parent = "Tools", Icon = "S" },
 		["Suite V60"] = { Parent = "Tools", Icon = "S" },
-		["V61 Suite"] = { Parent = "Tools", Icon = "S" },
-		["Suite V61"] = { Parent = "Tools", Icon = "S" },
-		["Protection & V61"] = { Parent = "Schutz", Icon = "B" },
 		["Integration"] = { Parent = "Tools", Icon = "S" },
 	},
 	PhaseOriginalCollide = {},
@@ -2144,38 +2156,53 @@ do
 					table.insert(roots, 1, ge)
 				end
 			end
+			local EXPECTED_EMPTY = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+			local candidates: { (string) -> string } = {}
 			for _, r in ipairs(roots) do
 				if type(r) == "table" then
-					if type(r.crypt) == "table" and type(r.crypt.hash) == "function" then
-						return function(s: string): string
-							return string.lower(tostring(r.crypt.hash(s, "sha256")))
+					if type(r.crypt) == "table" then
+						if type(r.crypt.hash) == "function" then
+							table.insert(candidates, function(s: string): string
+								return string.lower(tostring(r.crypt.hash(s, "sha256")))
+							end)
+							table.insert(candidates, function(s: string): string
+								return string.lower(tostring(r.crypt.hash("sha256", s)))
+							end)
+						end
+						if type(r.crypt.sha256) == "function" then
+							table.insert(candidates, function(s: string): string
+								return string.lower(tostring(r.crypt.sha256(s)))
+							end)
 						end
 					end
 					if type(r.crypto) == "table" and type(r.crypto.sha256) == "function" then
-						return function(s: string): string
+						table.insert(candidates, function(s: string): string
 							return string.lower(tostring(r.crypto.sha256(s)))
-						end
+						end)
 					end
 					if type(r.syn) == "table" and type(r.syn.crypt) == "table" and type(r.syn.crypt.hash) == "function" then
-						return function(s: string): string
+						table.insert(candidates, function(s: string): string
 							return string.lower(tostring(r.syn.crypt.hash(s)))
-						end
+						end)
 					end
 					if type(r.sha256) == "function" then
-						return function(s: string): string
+						table.insert(candidates, function(s: string): string
 							return string.lower(tostring(r.sha256(s)))
-						end
+						end)
 					end
+				end
+			end
+			for _, fn in ipairs(candidates) do
+				local okTest, digest = pcall(fn, "")
+				if okTest and type(digest) == "string" and digest == EXPECTED_EMPTY then
+					return fn
 				end
 			end
 			return nil
 		end
 		local okProbe, fn = pcall(probeNative)
 		if okProbe and type(fn) == "function" then
-			local okTest, digest = pcall(fn, "")
-			if okTest and type(digest) == "string" and digest == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" then
-				nativeSha256 = fn
-			end
+			nativeSha256 = fn
 		end
 	end
 	Runtime.SHA256Engine = nativeSha256 and "native" or "luau"
@@ -2297,6 +2324,11 @@ function Runtime.InstallMovement(Env, State)
 				or State.Freecam
 				or State.VehicleFly
 				or State.WallClimb
+				or State.AutoVaultEnabled
+				or State.DashEnabled
+				or State.StickyWallEnabled
+				or State.AutoPeek
+				or State.StrafeAssist
 				or Env.IsSpeedMultiplierActive()
 			then
 				return true
@@ -2319,7 +2351,14 @@ function Runtime.InstallMovement(Env, State)
 			return false
 		end,
 		AntiTeleport = function()
-			if State.ClickTP or State.Fly or State.Freecam then
+			if
+				State.ClickTP
+				or State.Fly
+				or State.Freecam
+				or State.AutoVaultEnabled
+				or State.DashEnabled
+				or State.AutoPeek
+			then
 				return true
 			end
 			if (os.clock() - (Env.LastUserTeleportTime or 0)) < 2 then
@@ -2379,6 +2418,12 @@ function Runtime.InstallMovement(Env, State)
 				or State.FlingActive
 				or State.VehicleFly
 				or State.WallClimb
+				or State.DashEnabled
+				or State.StrafeAssist
+				or State.DoubleJumpEnabled
+				or State.GlideEnabled
+				or State.SwimBoostEnabled
+				or State.AutoVaultEnabled
 				or Env.IsSpeedMultiplierActive()
 			then
 				return true
@@ -2419,6 +2464,13 @@ function Runtime.InstallMovement(Env, State)
 				or State.InfiniteJump
 				or State.FlingActive
 				or State.WallClimb
+				or State.DashEnabled
+				or State.DoubleJumpEnabled
+				or State.GlideEnabled
+				or State.MoonGravityEnabled
+				or State.AutoVaultEnabled
+				or State.StickyWallEnabled
+				or State.SwimBoostEnabled
 				or Env.IsSpeedMultiplierActive()
 		end,
 		AntiToolDrop = function()
@@ -2762,9 +2814,9 @@ function Runtime.InstallMovement(Env, State)
 		elseif st == "no_profile_loaded" then
 			return "[NONE] Kein Profil geladen"
 		elseif st == "session_only" then
-			return "[SESSION] Nur in dieser Sitzung"
+			return "[SESSION] Nur in dieser Sitzung (SHA:" .. tostring(Runtime.SHA256Engine or "luau") .. ")"
 		else
-			return "[SAVED] Gespeichert"
+			return "[SAVED] Gespeichert (SHA:" .. tostring(Runtime.SHA256Engine or "luau") .. ")"
 		end
 	end
 	function Env.NotifyWidgetChanged(widget, force)
@@ -41259,10 +41311,11 @@ __BUNDLE_MODULES["features/v61_combat"] = function(GP: GameProContext)
 		end
 	end, 0.10, 0.05))
 
-	-- UI Integration (Combat -> V61 Combat+)
+	-- UI Integration (V61.1: direkt in Combat -> Zielkamera & Combat Log)
 	local CatCombat = CreateCategory("A", "Combat")
-	local SubV61Combat = CatCombat:AddSubTab("A", "V61 Combat+")
-	local gPred = SubV61Combat:AddGroupbox("Left", "A", "Prediction, Resolver & Visibility")
+	local SubAimRef = Env.UIHandles.SubAim or CatCombat:AddSubTab("A", "Zielkamera")
+	local SubCombatLog = CatCombat:AddSubTab("I", "Combat Log")
+	local gPred = SubAimRef:AddGroupbox("Left", "A", "Prediction, Resolver & Visibility")
 	gPred:Toggle("Ping-basierte Prediction", false, function(s)
 		State.PingBasedPrediction = s
 	end, { Gear = true, Info = "Ersetzt festen PredictionFactor dynamisch ueber echten Live-Ping." })
@@ -41282,7 +41335,7 @@ __BUNDLE_MODULES["features/v61_combat"] = function(GP: GameProContext)
 		State.VisMinPoints = v
 	end)
 
-	local gAssist = SubV61Combat:AddGroupbox("Right", "E", "Strafe, Auto-Peek, Damage-Log & Presets")
+	local gAssist = SubAimRef:AddGroupbox("Right", "E", "Assist, Auto-Peek & Per-Weapon Presets")
 	gAssist:Toggle("Target-Following / Strafe-Assist", false, function(s)
 		State.StrafeAssist = s
 	end, { Gear = true, Info = "Bewegt sich dynamisch um das gelockte Ziel." })
@@ -41304,10 +41357,11 @@ __BUNDLE_MODULES["features/v61_combat"] = function(GP: GameProContext)
 		State.AutoPeekReturnDelay = v
 	end, 2)
 	gAssist:FullButton("Setze neuen Auto-Peek Anker", setPeekOrigin)
-	gAssist:Toggle("Damage-Log / Hit-Log", false, function(s)
+	local gDmgLog = SubCombatLog:AddGroupbox("Left", "I", "Damage-Log / Hit-Log")
+	gDmgLog:Toggle("Damage-Log / Hit-Log", false, function(s)
 		State.DamageLogEnabled = s
 	end, { Gear = false })
-	gAssist:Toggle("Damage-Log HUD anzeigen", false, function(s)
+	gDmgLog:Toggle("Damage-Log HUD anzeigen", false, function(s)
 		State.DamageLogOverlay = s
 		Env.SetHUDElementVisible(dmgHud, s and State.DamageLogEnabled)
 	end, { Gear = false })
@@ -41676,10 +41730,11 @@ __BUNDLE_MODULES["features/v61_visuals"] = function(GP: GameProContext)
 		end
 	end, 0.08, 0.03))
 
-	-- UI Integration (Visuals -> V61 Visuals+)
+	-- UI Integration (V61.1: direkt in Visuals -> Players & World)
 	local CatVisuals = CreateCategory("V", "Visuals")
-	local SubV61Vis = CatVisuals:AddSubTab("V", "V61 Visuals+")
-	local gVisLeft = SubV61Vis:AddGroupbox("Left", "V", "Prediction, Speed, Team & Health Preview")
+	local SubPlrRef = Env.VisualsPlayerTab or CatVisuals:AddSubTab("P", "Players")
+	local SubWorldRef = Env.UIHandles.SubWorld or CatVisuals:AddSubTab("N", "World")
+	local gVisLeft = SubPlrRef:AddGroupbox("Left", "V", "ESP Vectors, Indicators & Health Prediction")
 	gVisLeft:Toggle("Skeleton-Prediction (Bewegungsvektoren)", false, function(s)
 		State.ESPVelocityVectors = s
 	end, { Gear = true, Info = "Zeichnet Bewegungsvektoren in Laufrichtung der Spieler." })
@@ -41705,7 +41760,7 @@ __BUNDLE_MODULES["features/v61_visuals"] = function(GP: GameProContext)
 		State.ESPExpectedHitDamage = v
 	end)
 
-	local gVisRight = SubV61Vis:AddGroupbox("Right", "D", "Chams-Styles, Bone-Highlight & Item-Kategorien")
+	local gVisRight = SubPlrRef:AddGroupbox("Right", "D", "ESP Chams-Styles, Bone-Highlight & Distance Color")
 	gVisRight:Dropdown("Chams-Style", { "Glow", "Outline", "Flat", "Wireframe" }, 1, function(val)
 		State.ESPChamsStyle = val
 	end)
@@ -41721,14 +41776,14 @@ __BUNDLE_MODULES["features/v61_visuals"] = function(GP: GameProContext)
 			State.ESPBoneHighlightColor = c
 		end,
 	})
-	gVisRight:Section("Item-ESP Kategorien")
-	gVisRight:Toggle("Item-Kategorie: Waffen", true, function(s)
+	local gItemFilter = SubWorldRef:AddGroupbox("Right", "R", "Item-ESP Kategorien")
+	gItemFilter:Toggle("Item-Kategorie: Waffen", true, function(s)
 		State.ItemESPWeapons = s
 	end, { Gear = false })
-	gVisRight:Toggle("Item-Kategorie: Tools", true, function(s)
+	gItemFilter:Toggle("Item-Kategorie: Tools", true, function(s)
 		State.ItemESPTools = s
 	end, { Gear = false })
-	gVisRight:Toggle("Item-Kategorie: Pickups", true, function(s)
+	gItemFilter:Toggle("Item-Kategorie: Pickups", true, function(s)
 		State.ItemESPPickups = s
 	end, { Gear = false })
 
@@ -41908,10 +41963,10 @@ __BUNDLE_MODULES["features/v61_movement"] = function(GP: GameProContext)
 		end
 	end, 0.04, 0.016))
 
-	-- UI Integration (Player -> V61 Movement+)
+	-- UI Integration (V61.1: direkt in Player -> Self)
 	local CatPlayer = CreateCategory("P", "Player")
-	local SubV61Move = CatPlayer:AddSubTab("P", "V61 Movement+")
-	local gMoveLeft = SubV61Move:AddGroupbox("Left", "P", "Dash, Double-Jump & Glide")
+	local SubSelfRef = Env.SelfTab or CatPlayer:AddSubTab("P", "Self")
+	local gMoveLeft = SubSelfRef:AddGroupbox("Left", "P", "Dash, Double-Jump & Glide")
 	gMoveLeft:Toggle("Dash / Sprint-Burst [Shift+Q]", false, function(s)
 		State.DashEnabled = s
 	end, { Gear = true, Info = "Kurzer Richtungs-Boost per Shift+Q oder Button." })
@@ -41924,7 +41979,10 @@ __BUNDLE_MODULES["features/v61_movement"] = function(GP: GameProContext)
 	gMoveLeft:FullButton("Dash jetzt ausloesen", triggerDash)
 	gMoveLeft:Toggle("Double-Jump (Air-Jumps)", false, function(s)
 		State.DoubleJumpEnabled = s
-	end, { Gear = true, Info = "Begrenzte Luftspruenge mit Reset bei Landung." })
+		if s and State.InfiniteJump then
+			Notify("Movement", "Hinweis: Infinite Jump ist aktiv und hat Vorrang vor Double-Jump.", "Warn")
+		end
+	end, { Gear = true, Info = "Begrenzte Luftspruenge (Infinite Jump hat Vorrang auf Space)." })
 	gMoveLeft:Slider("Max Air-Jumps", 1, 5, 1, "", function(v)
 		State.DoubleJumpMaxAirJumps = v
 	end)
@@ -41938,7 +41996,7 @@ __BUNDLE_MODULES["features/v61_movement"] = function(GP: GameProContext)
 		State.GlideMaxFallSpeed = v
 	end)
 
-	local gMoveRight = SubV61Move:AddGroupbox("Right", "S", "Vault, Moon-Gravity, Swim & Sticky-Wall")
+	local gMoveRight = SubSelfRef:AddGroupbox("Right", "S", "Vault, Moon-Gravity, Swim & Sticky-Wall")
 	gMoveRight:Toggle("Vault / Auto-Climb (niedrige Waende)", false, function(s)
 		State.AutoVaultEnabled = s
 	end, { Gear = true })
@@ -42175,51 +42233,55 @@ __BUNDLE_MODULES["features/v61_protection"] = function(GP: GameProContext)
 		end
 	end, 0.35, 0.20))
 
-	-- UI Integration (Schutz -> V61 Schutz+)
+	-- UI Integration (V61.1: direkt in Schutz -> Anti-Troll, Detections & Server)
 	local CatProt = CreateCategory("B", "Schutz")
-	local SubV61Prot = CatProt:AddSubTab("B", "V61 Schutz+")
-	local gProtL = SubV61Prot:AddGroupbox("Left", "B", "Anti-AFK, Anti-Kick, Ban-Wave & AutoMod")
+	local SubTrollRef = CatProt:AddSubTab("B", "Anti-Troll")
+	local SubDetRef = CatProt:AddSubTab("I", "Detections")
+	local SubServerRef = CatProt:AddSubTab("N", "Server")
+	local gProtL = SubTrollRef:AddGroupbox("Left", "B", "Anti-AFK, Anti-Kick, AutoMod & FF-Bypass")
 	gProtL:Toggle("Anti-AFK (Idle-Kick verhindern)", false, function(s)
 		State.AntiAFK = s
 	end, { Gear = false, KeepOnDisarm = true })
 	gProtL:Toggle("Anti-Kick Monitor (Logging & Alert)", false, function(s)
 		State.AntiKickMonitor = s
 	end, { Gear = false, KeepOnDisarm = true })
-	gProtL:Toggle("Ban-Wave-Warnung (Cluster-Erkennung)", false, function(s)
-		State.BanWaveMonitor = s
-	end, { Gear = false })
-	gProtL:Slider("Ban-Wave Schwellwert (Spieler)", 2, 15, 4, "", function(v)
-		State.BanWaveKickCount = v
-	end)
-	gProtL:Slider("Ban-Wave Zeitfenster", 3, 60, 10, "s", function(v)
-		State.BanWaveWindowSec = v
-	end)
 	gProtL:Toggle("Anti-AutoMod (Chat-Trigger Schutz)", false, function(s)
 		State.AntiAutoMod = s
 	end, { Gear = false, Info = "Prueft Nachrichten lokal auf bekannte Moderations-Trigger." })
+	gProtL:Toggle("Anti-ForceField-Bypass (lokal)", false, function(s)
+		State.AntiForceFieldBypass = s
+	end, { Gear = false })
 
-	local gProtR = SubV61Prot:AddGroupbox("Right", "I", "Exploiter, Rate-Limit, Server-Health & FF-Bypass")
-	gProtR:Toggle("Exploiter-Erkennung (Andere Spieler)", false, function(s)
+	local gProtDet = SubDetRef:AddGroupbox("Right", "I", "Exploiter, Ban-Wave & Rate-Limit Detection")
+	gProtDet:Toggle("Exploiter-Erkennung (Andere Spieler)", false, function(s)
 		State.ExploiterDetector = s
 	end, { Gear = false })
-	gProtR:Slider("Exploiter Speed-Schwelle", 40, 250, 85, " st/s", function(v)
+	gProtDet:Slider("Exploiter Speed-Schwelle", 40, 250, 85, " st/s", function(v)
 		State.ExploiterSpeedThreshold = v
 	end)
-	gProtR:Slider("Exploiter TP-Schwelle", 25, 200, 65, " st", function(v)
+	gProtDet:Slider("Exploiter TP-Schwelle", 25, 200, 65, " st", function(v)
 		State.ExploiterTPThreshold = v
 	end)
-	gProtR:Toggle("Rate-Limit / Rollback Detection", false, function(s)
+	gProtDet:Toggle("Ban-Wave-Warnung (Cluster-Erkennung)", false, function(s)
+		State.BanWaveMonitor = s
+	end, { Gear = false })
+	gProtDet:Slider("Ban-Wave Schwellwert (Spieler)", 2, 15, 4, "", function(v)
+		State.BanWaveKickCount = v
+	end)
+	gProtDet:Slider("Ban-Wave Zeitfenster", 3, 60, 10, "s", function(v)
+		State.BanWaveWindowSec = v
+	end)
+	gProtDet:Toggle("Rate-Limit / Rollback Detection", false, function(s)
 		State.RateLimitDetector = s
 	end, { Gear = false })
-	gProtR:Toggle("Server-Health-Monitor", false, function(s)
+
+	local gSrvMon = SubServerRef:AddGroupbox("Left", "N", "Server-Health-Monitor")
+	gSrvMon:Toggle("Server-Health-Monitor", false, function(s)
 		State.ServerHealthMonitor = s
 	end, { Gear = false })
-	gProtR:Toggle("Server-Health HUD anzeigen", false, function(s)
+	gSrvMon:Toggle("Server-Health HUD anzeigen", false, function(s)
 		State.ServerHealthHUD = s
 		Env.SetHUDElementVisible(srvHud, s and State.ServerHealthMonitor)
-	end, { Gear = false })
-	gProtR:Toggle("Anti-ForceField-Bypass (lokal)", false, function(s)
-		State.AntiForceFieldBypass = s
 	end, { Gear = false })
 
 	Env.RegisterCleanup("V61Protection", function()
@@ -42661,10 +42723,14 @@ __BUNDLE_MODULES["features/v61_qol_perf"] = function(GP: GameProContext)
 		end
 	end, 0.5, 0.25))
 
-	-- UI Integration (Tools -> V61 QoL & Perf)
+	-- UI Integration (V61.1: aufgeloest in Configs, Dashboard, Personalisation->Interface & Performance)
 	local CatTools = CreateCategory("S", "Tools")
-	local SubQoL = CatTools:AddSubTab("S", "V61 QoL & Perf")
-	local gQoL = SubQoL:AddGroupbox("Left", "S", "Presets, Diff, Sharing & Accessibility")
+	local SubCfgRef = CatTools:AddSubTab("C", "Configs")
+	local SubDashRef = CatTools:AddSubTab("C", "Dashboard")
+	local SubPerfRef = CatTools:AddSubTab("D", "Themes & Performance")
+	local CatPers = CreateCategory("*", "Personalisation")
+	local SubIfaceRef = CatPers:AddSubTab("D", "Theme & Lang")
+	local gQoL = SubCfgRef:AddGroupbox("Right", "C", "Multi-Presets, Diff, Share-URL & Auto-Backup")
 	local activePresetSlot = "Legit"
 	gQoL:Dropdown("Preset-Slot", { "Legit", "VisualsOnly", "Movement", "TestSuite", "Custom1", "Custom2" }, 1, function(v)
 		activePresetSlot = v
@@ -42705,29 +42771,31 @@ __BUNDLE_MODULES["features/v61_qol_perf"] = function(GP: GameProContext)
 			Notify("Keybinds", #conflicts .. " Konflikt(e) gefunden!", "Warn")
 		end
 	end)
-	gQoL:Dropdown("Colorblind-Modus", { "Off", "Deuteranopia", "Protanopia", "Tritanopia" }, 1, applyColorblindMode)
-	gQoL:Toggle("Kompakt-Modus (Dockable Panel)", false, applyCompactDock, { Gear = false })
-	gQoL:Dropdown("Dock-Position", { "Top-Right", "Left", "Right" }, 1, function(val)
+	gQoL:Slider("Auto-Backup-Intervall (0 = Aus)", 0, 60, 0, " min", function(v)
+		State.AutoBackupIntervalMin = v
+	end)
+	local gIface = SubIfaceRef:AddGroupbox("Right", "D", "Barrierefreiheit, Dock-Modus & Tooltips")
+	gIface:Dropdown("Colorblind-Modus", { "Off", "Deuteranopia", "Protanopia", "Tritanopia" }, 1, applyColorblindMode)
+	gIface:Toggle("Kompakt-Modus (Dockable Panel)", false, applyCompactDock, { Gear = false })
+	gIface:Dropdown("Dock-Position", { "Top-Right", "Left", "Right" }, 1, function(val)
 		State.CompactDockSide = val
 		if State.CompactDockMode then
 			applyCompactDock(true)
 		end
 	end)
-	gQoL:Toggle("Globale Tooltips fuer alle Widgets", false, function(s)
+	gIface:Toggle("Globale Tooltips fuer alle Widgets", false, function(s)
 		State.GlobalTooltipsEnabled = s
 		if s then
 			attachGlobalTooltips()
 		end
 	end, { Gear = false })
-	gQoL:Slider("Auto-Backup-Intervall (0 = Aus)", 0, 60, 0, " min", function(v)
-		State.AutoBackupIntervalMin = v
-	end)
-	gQoL:Toggle("Statistik-Overlay HUD", false, function(s)
+	local gStatsDash = SubDashRef:AddGroupbox("Right", "I", "Sitzungs-Statistik Overlay")
+	gStatsDash:Toggle("Statistik-Overlay HUD", false, function(s)
 		State.ShowStatsOverlay = s
 		Env.SetHUDElementVisible(statsHud, s)
 	end, { Gear = false })
 
-	local gPerf = SubQoL:AddGroupbox("Right", "I", "V61 Performance & Engine")
+	local gPerf = SubPerfRef:AddGroupbox("Right", "I", "ESP-Performance, LRU-Cache & Engine")
 	gPerf:Toggle("Adaptive ESP-Throttling (FPS-abhaengig)", false, function(s)
 		State.AdaptiveESPThrottle = s
 	end, { Gear = false, Info = "Passt ESP-Intervall dynamisch an Live-FPS an." })
@@ -42942,9 +43010,9 @@ end]]
 		end)
 	end
 
-	-- UI Integration (Tools -> V61 Integration)
+	-- UI Integration (V61.1: Tools -> Integration & Schutz -> Detections)
 	local CatTools = CreateCategory("S", "Tools")
-	local SubInt = CatTools:AddSubTab("N", "V61 Integration")
+	local SubInt = CatTools:AddSubTab("N", "Integration")
 	local gSrv = SubInt:AddGroupbox("Left", "N", "Optionaler Server-Adapter & Cross-Server Lookup")
 	gSrv:Toggle("Server-Adapter aktivieren", false, function(s)
 		State.ServerAdapterEnabled = s
@@ -42999,7 +43067,9 @@ end]]
 		local ok, why = Env.SendDiscordAlert("GamePro V61 Test", "Webhook-Verbindung erfolgreich getestet.", "Low")
 		Notify("Discord", ok and "Test-Alert gesendet!" or ("Fehlgeschlagen: " .. tostring(why)), ok and "Success" or "Warn")
 	end)
-	gAlert:Toggle("Screenshot-Capture bei Detection", false, function(s)
+	local SubProtDet = CreateCategory("B", "Schutz"):AddSubTab("I", "Detections")
+	local gEvidence = SubProtDet:AddGroupbox("Left", "I", "Beweissicherung")
+	gEvidence:Toggle("Screenshot-Capture bei Detection", false, function(s)
 		State.ScreenshotOnDetection = s
 	end, { Gear = false, Info = "Loest CaptureService-Screenshot & Beweis-Log bei kritischen Treffern aus." })
 end
