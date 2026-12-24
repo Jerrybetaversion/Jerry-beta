@@ -1,6 +1,6 @@
 --!strict
--- GamePro 61.1.0 | PC | Luau | Ein-Datei-Version für eigene bzw. autorisierte Roblox-Projekte
--- V61 Upgrade: Combat+, Visuals+, Movement+, Schutz+, QoL/Performance+, Integration & Native-Crypto/Per-File Rate-Limit.
+-- GamePro 62.0.0 | PC | Luau | Ein-Datei-Version für eigene bzw. autorisierte Roblox-Projekte
+-- V62 Upgrade: Per-Type Notification-System (Icons, 10 Animationen, Grouping, History-Panel, Position, Theme-Sync, Colorblind), Anti-Void Fix & bereinigte CategoryMap.
 -- Als LocalScript auf dem Client einsetzen, z. B. unter StarterPlayerScripts.
 -- F2 öffnet die Liste, Strg+L die Tastaturliste und Strg+K die Suche.
 -- Rechte Strg- oder Umschalttaste öffnet das Menü. Ende setzt zurück, Entf beendet die Sitzung.
@@ -43,8 +43,8 @@ type HudRegistry = { [GuiObject]: boolean }
 -- ============================================================================
 
 local Version = {
-	Major = 61,
-	Minor = 1,
+	Major = 62,
+	Minor = 0,
 	Patch = 0,
 	Name = "GamePro",
 	Platform = "PC",
@@ -204,6 +204,7 @@ do
 	Exec.ChecksumMaxBytes = 262144
 	Exec.WriteTimes = {}
 	Exec.WriteTimesByPath = {}
+	Exec._lastPathPrune = 0
 	-- Integrity covers every JSON file in ProfilesFolder, including index, backups and place defaults.
 	local function isProfilesFolderJson(path)
 		return type(path) == "string"
@@ -365,7 +366,8 @@ do
 				table.insert(globalTimes, now)
 			end
 			-- V61.1: Periodisches Aufraeumen abgelaufener Pfade gegen Memory-Leak
-			if (now - (Exec._lastPathPrune or 0)) >= 15 then
+			Exec._lastPathPrune = Exec._lastPathPrune or 0
+			if (now - Exec._lastPathPrune) >= 15 then
 				Exec._lastPathPrune = now
 				for k, list in pairs(Exec.WriteTimesByPath) do
 					while list[1] and now - list[1] >= 1 do
@@ -1306,14 +1308,9 @@ local Env: { [string]: any } = {
 		["Interface"] = { Parent = "Personalisation", Icon = "*" },
 		["Configs"] = { Parent = "Tools", Icon = "S" },
 		["DevSuite"] = { Parent = "Tools", Icon = "S" },
-		["Protection & V60"] = { Parent = "Schutz", Icon = "B" },
 		["Schutz"] = { Parent = "Schutz", Icon = "B" },
 		["Tools"] = { Parent = "Tools", Icon = "S" },
 		["UX & Browsers"] = { Parent = "Personalisation", Icon = "*" },
-		["V60 Extras"] = { Parent = "Tools", Icon = "S" },
-		["V60 Mobility Suite"] = { Parent = "Tools", Icon = "S" },
-		["V60 Suite"] = { Parent = "Tools", Icon = "S" },
-		["Suite V60"] = { Parent = "Tools", Icon = "S" },
 		["Integration"] = { Parent = "Tools", Icon = "S" },
 	},
 	PhaseOriginalCollide = {},
@@ -2024,6 +2021,11 @@ local State = {
 	DiscordWebhookUrl = "",
 	DiscordWebhookMinSeverity = "High",
 	ScreenshotOnDetection = false,
+	-- V62 Notifications
+	ToastPosition = "Top-Right", -- "Top-Right" | "Bottom-Right" | "Top-Center"
+	ToastThemeSync = true,
+	ToastClickAction = true,
+	ToastSoundPerType = true,
 }
 
 local Runtime = {}
@@ -2394,7 +2396,16 @@ function Runtime.InstallMovement(Env, State)
 			return State.Noclip or State.Fly
 		end,
 		AntiVoid = function()
-			if State.Fly or State.Freecam or State.Noclip or State.VehicleFly then
+			if
+				State.Fly
+				or State.Freecam
+				or State.Noclip
+				or State.VehicleFly
+				or State.AutoVaultEnabled
+				or State.DashEnabled
+				or State.AutoPeek
+				or State.GlideEnabled
+			then
 				return true
 			end
 			if (os.clock() - (Env.LastUserTeleportTime or 0)) < 2 then
@@ -2874,7 +2885,7 @@ function Runtime.InstallMovement(Env, State)
 		local entry = table.remove(src)
 		if not entry then
 			if not Env.Testing and Env.Notify then
-				Env.Notify("Verlauf", "Keine Aenderung verfuegbar.", "Info")
+				Env.Notify("Verlauf", "Keine Aenderung verfuegbar.", "History")
 			end
 			return false
 		end
@@ -2898,7 +2909,7 @@ function Runtime.InstallMovement(Env, State)
 			table.remove(dst, 1)
 		end
 		if not Env.Testing and Env.Notify then
-			Env.Notify(redo and "Wiederholt" or "Rueckgaengig", entry.Label, "Info")
+			Env.Notify(redo and "Wiederholt" or "Rueckgaengig", entry.Label, "History")
 		end
 		return true
 	end
@@ -3455,7 +3466,7 @@ function Runtime.InstallMovement(Env, State)
 			local msg = string.format("%d ausgeschaltet, %d Fehler%s.", count, failed, skipSuffix)
 			Runtime.Log(failed > 0 and "WARN" or "INFO", "Disarm " .. msg .. (ok and "" or tostring(err)))
 			if Env.Notify then
-				Env.Notify("Disarm [End/F12]", msg, failed > 0 and "Warn" or "Info")
+				Env.Notify("Disarm [End/F12]", msg, failed > 0 and "Warn" or "Recovery")
 			end
 		end
 		return count, failed, skipped
@@ -5604,6 +5615,10 @@ local function CleanupAll()
 						UI[key] = nil
 					end
 				end
+				if Env._ToastRoot and Env._ToastRoot.Parent then
+					Env._ToastRoot:Destroy()
+					Env._ToastRoot = nil
+				end
 				table.clear(Env.ESPPool)
 				table.clear(Env.RadarPool)
 				table.clear(Env.FriendCache)
@@ -7719,12 +7734,386 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 		UI.cmdOpenBtn.TextColor3 = UI.settingsWin.Visible and Colors.Accent or Colors.TextMuted
 	end)
 
-	local function Notify(title, msg, nType)
-		if not State.Running or State.Streamproof then
+	-- ============================================================================
+	-- V62 Notification Types - Per-Severity Icon, Color, Sound & Animation
+	-- ============================================================================
+	local NotifyTypes: { [string]: any } = {
+		Info = {
+			Name = "Info",
+			Icon = "ⓘ",
+			Accent = Color3.fromRGB(105, 160, 255),
+			BG = Color3.fromRGB(22, 30, 48),
+			Stroke = Color3.fromRGB(45, 70, 120),
+			Animation = "SlideRight",
+			Title = "Hinweis",
+			Category = nil,
+		},
+		Success = {
+			Name = "Success",
+			Icon = "✓",
+			Accent = Color3.fromRGB(80, 225, 100),
+			BG = Color3.fromRGB(20, 45, 30),
+			Stroke = Color3.fromRGB(40, 100, 55),
+			Animation = "BounceIn",
+			Title = "Erfolg",
+			Category = nil,
+		},
+		Warn = {
+			Name = "Warn",
+			Icon = "⚠",
+			Accent = Color3.fromRGB(245, 175, 55),
+			BG = Color3.fromRGB(48, 35, 12),
+			Stroke = Color3.fromRGB(120, 80, 20),
+			Animation = "Shake",
+			Title = "Warnung",
+			Category = nil,
+		},
+		Error = {
+			Name = "Error",
+			Icon = "✕",
+			Accent = Color3.fromRGB(240, 65, 65),
+			BG = Color3.fromRGB(48, 18, 18),
+			Stroke = Color3.fromRGB(120, 30, 30),
+			Animation = "ShakeHard",
+			Title = "Fehler",
+			Category = "Tools",
+		},
+		Detection = {
+			Name = "Detection",
+			Icon = "⚡",
+			Accent = Color3.fromRGB(95, 220, 255),
+			BG = Color3.fromRGB(18, 42, 58),
+			Stroke = Color3.fromRGB(35, 90, 120),
+			Animation = "Pulse",
+			Title = "Erkennung",
+			Category = "Schutz",
+		},
+		Recovery = {
+			Name = "Recovery",
+			Icon = "↻",
+			Accent = Color3.fromRGB(150, 220, 150),
+			BG = Color3.fromRGB(22, 42, 28),
+			Stroke = Color3.fromRGB(50, 100, 55),
+			Animation = "ScaleIn",
+			Title = "Wiederherstellung",
+			Category = "Schutz",
+		},
+		Save = {
+			Name = "Save",
+			Icon = "⇩",
+			Accent = Color3.fromRGB(120, 200, 120),
+			BG = Color3.fromRGB(20, 38, 24),
+			Stroke = Color3.fromRGB(45, 90, 50),
+			Animation = "SlideDown",
+			Title = "Gespeichert",
+			Category = "Tools",
+		},
+		Load = {
+			Name = "Load",
+			Icon = "⇧",
+			Accent = Color3.fromRGB(120, 180, 240),
+			BG = Color3.fromRGB(20, 32, 48),
+			Stroke = Color3.fromRGB(40, 70, 120),
+			Animation = "SlideUp",
+			Title = "Geladen",
+			Category = "Tools",
+		},
+		Combat = {
+			Name = "Combat",
+			Icon = "⊕",
+			Accent = Color3.fromRGB(238, 130, 168),
+			BG = Color3.fromRGB(42, 18, 28),
+			Stroke = Color3.fromRGB(120, 55, 85),
+			Animation = "ScaleIn",
+			Title = "Combat",
+			Category = "Combat",
+		},
+		Movement = {
+			Name = "Movement",
+			Icon = "➤",
+			Accent = Color3.fromRGB(150, 220, 255),
+			BG = Color3.fromRGB(18, 38, 52),
+			Stroke = Color3.fromRGB(35, 80, 110),
+			Animation = "SlideLeft",
+			Title = "Movement",
+			Category = "Combat",
+		},
+		History = {
+			Name = "History",
+			Icon = "↺",
+			Accent = Color3.fromRGB(200, 200, 220),
+			BG = Color3.fromRGB(30, 30, 40),
+			Stroke = Color3.fromRGB(60, 60, 80),
+			Animation = "FadeIn",
+			Title = "Verlauf",
+			Category = nil,
+		},
+		-- Aliase fuer vorhandene Aufrufer
+		info = "Info",
+		success = "Success",
+		warn = "Warn",
+		warning = "Warn",
+		error = "Error",
+		alert = "Error",
+		Alert = "Error",
+		detection = "Detection",
+		recovery = "Recovery",
+		save = "Save",
+		load = "Load",
+		combat = "Combat",
+		movement = "Movement",
+		history = "History",
+	}
+	Env.NotifyTypes = NotifyTypes
+
+	local function resolveNotifyType(severity: any)
+		if type(severity) ~= "string" then
+			return NotifyTypes.Info
+		end
+		local key = severity:match("^%s*(.-)%s*$")
+		local entry = NotifyTypes[key] or NotifyTypes[string.lower(key or "")]
+		if type(entry) == "string" then
+			entry = NotifyTypes[entry]
+		end
+		return entry or NotifyTypes.Info
+	end
+
+	local function resolveToastColors(info: any)
+		local accent = info.Accent
+		local bg = info.BG
+		local st = info.Stroke
+		-- Colorblind-Modus fuer Toasts
+		local cb = State.ColorblindMode
+		if cb == "Deuteranopia" or cb == "Protanopia" then
+			if info.Name == "Success" or info.Name == "Save" or info.Name == "Recovery" then
+				accent = Color3.fromRGB(86, 180, 233)
+				bg = Color3.fromRGB(18, 36, 48)
+				st = Color3.fromRGB(45, 95, 130)
+			elseif info.Name == "Error" or info.Name == "Warn" then
+				accent = Color3.fromRGB(213, 94, 0)
+				bg = Color3.fromRGB(48, 24, 10)
+				st = Color3.fromRGB(130, 65, 20)
+			end
+		elseif cb == "Tritanopia" then
+			if info.Name == "Success" or info.Name == "Save" then
+				accent = Color3.fromRGB(0, 158, 115)
+			elseif info.Name == "Error" or info.Name == "Warn" then
+				accent = Color3.fromRGB(213, 94, 0)
+			end
+		end
+		-- Theme-Sync
+		if State.ToastThemeSync and typeof(Colors.WindowBg) == "Color3" then
+			bg = bg:Lerp(Colors.WindowBg, 0.35)
+			st = st:Lerp(Colors.Stroke, 0.25)
+		end
+		return accent, bg, st
+	end
+
+	-- V62 Notification Animations
+	local NotifyAnimations: { [string]: (Frame, any) -> () } = {}
+	local function nTween(obj: Instance, duration: number, style: Enum.EasingStyle, dir: Enum.EasingDirection, props: { [string]: any })
+		local d = math.max(0, duration * (Env.UIMotionFactor or 1))
+		if d <= 0 then
+			for k, v in pairs(props) do
+				(obj :: any)[k] = v
+			end
+			return nil
+		end
+		local t = Svc.Tween:Create(obj, TweenInfo.new(d, style, dir), props)
+		t:Play()
+		return t
+	end
+	NotifyAnimations.SlideRight = function(card)
+		local finalPos = card.Position
+		card.Position = UDim2.new(finalPos.X.Scale, finalPos.X.Offset - 90, finalPos.Y.Scale, finalPos.Y.Offset)
+		card.BackgroundTransparency = 1
+		nTween(card, 0.32, Enum.EasingStyle.Quart, Enum.EasingDirection.Out, { Position = finalPos, BackgroundTransparency = 0 })
+	end
+	NotifyAnimations.SlideLeft = function(card)
+		local finalPos = card.Position
+		card.Position = UDim2.new(finalPos.X.Scale, finalPos.X.Offset + 90, finalPos.Y.Scale, finalPos.Y.Offset)
+		card.BackgroundTransparency = 1
+		nTween(card, 0.32, Enum.EasingStyle.Quart, Enum.EasingDirection.Out, { Position = finalPos, BackgroundTransparency = 0 })
+	end
+	NotifyAnimations.SlideUp = function(card)
+		local finalPos = card.Position
+		card.Position = UDim2.new(finalPos.X.Scale, finalPos.X.Offset, finalPos.Y.Scale, finalPos.Y.Offset + 64)
+		card.BackgroundTransparency = 1
+		nTween(card, 0.36, Enum.EasingStyle.Back, Enum.EasingDirection.Out, { Position = finalPos, BackgroundTransparency = 0 })
+	end
+	NotifyAnimations.SlideDown = function(card)
+		local finalPos = card.Position
+		card.Position = UDim2.new(finalPos.X.Scale, finalPos.X.Offset, finalPos.Y.Scale, finalPos.Y.Offset - 64)
+		card.BackgroundTransparency = 1
+		nTween(card, 0.36, Enum.EasingStyle.Back, Enum.EasingDirection.Out, { Position = finalPos, BackgroundTransparency = 0 })
+	end
+	NotifyAnimations.BounceIn = function(card)
+		local finalSize = card.Size
+		card.Size = UDim2.new(finalSize.X.Scale * 0.6, math.floor(finalSize.X.Offset * 0.6), finalSize.Y.Scale * 0.6, math.floor(finalSize.Y.Offset * 0.6))
+		card.BackgroundTransparency = 1
+		nTween(card, 0.40, Enum.EasingStyle.Back, Enum.EasingDirection.Out, { Size = finalSize, BackgroundTransparency = 0 })
+	end
+	NotifyAnimations.ScaleIn = function(card)
+		local finalSize = card.Size
+		card.Size = UDim2.new(finalSize.X.Scale * 0.55, math.floor(finalSize.X.Offset * 0.55), finalSize.Y.Scale * 0.55, math.floor(finalSize.Y.Offset * 0.55))
+		card.BackgroundTransparency = 1
+		nTween(card, 0.26, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, { Size = finalSize, BackgroundTransparency = 0 })
+	end
+	NotifyAnimations.Shake = function(card)
+		if (Env.UIMotionFactor or 1) <= 0 then
 			return
 		end
-		nType = nType or "Info"
-		title = tostring(title or "GamePro")
+		local origin = card.Position
+		task.spawn(function()
+			for i = 1, 4 do
+				if not card.Parent then
+					return
+				end
+				card.Position = origin + UDim2.new(0, (i % 2 == 0) and 4 or -4, 0, 0)
+				task.wait(0.03)
+			end
+			if card.Parent then
+				card.Position = origin
+			end
+		end)
+	end
+	NotifyAnimations.ShakeHard = function(card)
+		if (Env.UIMotionFactor or 1) <= 0 then
+			return
+		end
+		local origin = card.Position
+		task.spawn(function()
+			for i = 1, 6 do
+				if not card.Parent then
+					return
+				end
+				card.Position = origin + UDim2.new(0, (i % 2 == 0) and 6 or -6, 0, (i % 3 == 0) and 2 or -2)
+				task.wait(0.038)
+			end
+			if card.Parent then
+				card.Position = origin
+			end
+		end)
+	end
+	NotifyAnimations.Pulse = function(card)
+		if (Env.UIMotionFactor or 1) <= 0 then
+			return
+		end
+		task.spawn(function()
+			for _ = 1, 2 do
+				if not card.Parent then
+					return
+				end
+				local t1 = nTween(card, 0.22, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, { BackgroundTransparency = 0.35 })
+				if t1 then
+					t1.Completed:Wait()
+				end
+				if not card.Parent then
+					return
+				end
+				local t2 = nTween(card, 0.22, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, { BackgroundTransparency = 0 })
+				if t2 then
+					t2.Completed:Wait()
+				end
+			end
+		end)
+	end
+	NotifyAnimations.FadeIn = function(card)
+		card.BackgroundTransparency = 1
+		nTween(card, 0.28, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, { BackgroundTransparency = 0 })
+	end
+
+	local function ensureToastContainer()
+		if Env._ToastRoot and Env._ToastRoot.Parent then
+			return Env._ToastRoot
+		end
+		local pg = player:FindFirstChildOfClass("PlayerGui") or player:WaitForChild("PlayerGui")
+		local guiParent = (GP.Exec and GP.Exec.GetGuiParent(pg)) or pg
+		local root = Instance.new("ScreenGui")
+		root.Name = "GamePro_Toasts"
+		root.ResetOnSpawn = false
+		root.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+		root.DisplayOrder = 1000
+		root.IgnoreGuiInset = true
+		root.Parent = guiParent
+		Env._ToastRoot = root
+		return root
+	end
+
+	local CARD_WIDTH = 320
+	local CARD_HEIGHT = 64
+	local function repositionToasts()
+		local list = Env.ToastCards or {}
+		local posMode = State.ToastPosition or "Top-Right"
+		local y = 16
+		for i = #list, 1, -1 do
+			local entry = list[i]
+			local card = (type(entry) == "table" and entry.Card) or entry
+			if card and card.Parent then
+				local h = (card.Size.Y.Offset > 0 and card.Size.Y.Offset) or CARD_HEIGHT
+				if posMode == "Bottom-Right" then
+					card.Position = UDim2.new(1, -16 - CARD_WIDTH, 1, -y - h)
+				elseif posMode == "Top-Center" then
+					card.Position = UDim2.new(0.5, -math.floor(CARD_WIDTH * 0.5), 0, y)
+				else
+					card.Position = UDim2.new(1, -16 - CARD_WIDTH, 0, y)
+				end
+				y += (h + 8)
+			end
+		end
+	end
+	Env.RepositionToasts = repositionToasts
+
+	local function dismissToast(entry)
+		local card = (type(entry) == "table" and entry.Card) or entry
+		if not card or not card.Parent then
+			return
+		end
+		local list = Env.ToastCards or {}
+		local idx = table.find(list, entry)
+		if idx then
+			table.remove(list, idx)
+		end
+		local t = nTween(card, 0.20, Enum.EasingStyle.Quad, Enum.EasingDirection.In, {
+			BackgroundTransparency = 1,
+			Position = card.Position + UDim2.new(0, 36, 0, 0),
+		})
+		if t then
+			t.Completed:Connect(function()
+				if card and card.Parent then
+					card:Destroy()
+				end
+				repositionToasts()
+			end)
+		else
+			card:Destroy()
+			repositionToasts()
+		end
+	end
+
+	local function openCategoryByName(catName: string?)
+		if type(catName) ~= "string" then
+			return
+		end
+		for _, c in ipairs(Env.Categories or {}) do
+			if c.Name == catName and type(c.Activate) == "function" then
+				if Env.SetMenuVisible then
+					Env.SetMenuVisible(true)
+				end
+				c.Activate()
+				break
+			end
+		end
+	end
+
+	local function Notify(title, msg, nType, opts)
+		if not State.Running or State.Streamproof then
+			return nil
+		end
+		opts = type(opts) == "table" and opts or {}
+		local info = resolveNotifyType(nType or "Info")
+		local sevName = info.Name or "Info"
+		title = tostring(title or info.Title or "GamePro")
 		msg = tostring(msg or "")
 		if Env.LocalText then
 			title = Env.LocalText(title)
@@ -7732,53 +8121,41 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 		end
 		Env.NoticeHistory = Env.NoticeHistory or {}
 		table.insert(Env.NoticeHistory, tostring(title) .. ": " .. tostring(msg))
-		if #Env.NoticeHistory > 25 then
+		if #Env.NoticeHistory > 50 then
 			table.remove(Env.NoticeHistory, 1)
 		end
-		if Env.DoNotDisturb and (nType == "Info" or nType == "Success") then
-			return
+		if Env.DoNotDisturb and (sevName == "Info" or sevName == "Success" or sevName == "History") then
+			return nil
 		end
-		if Env.Studio60 and Env.Studio60.notice and pcall(Env.Studio60.notice, title, msg, nType) then
-			return
+		if Env.Studio60 and Env.Studio60.notice and pcall(Env.Studio60.notice, title, msg, sevName) then
+			return nil
 		end
-		if not UI.toastHolder or not UI.toastHolder.Parent then
-			return
-		end
-		for i = #Env.ToastCards, 1, -1 do
-			if not Env.ToastCards[i].Parent then
-				table.remove(Env.ToastCards, i)
-			end
-		end
-		while #Env.ToastCards >= CONSTANTS.TOAST_MAX do
-			local old = table.remove(Env.ToastCards, 1)
-			old:Destroy()
-		end
-		local col = (nType == "Success" and Colors.Success)
-			or (nType == "Warn" and Colors.Warning)
-			or (nType == "Alert" and Colors.Danger)
-			or Colors.Accent
 
-		-- Notification Center 2.0: Structured log, unread counter & duplicate consolidation
+		-- Notification Log + Toast-Gruppierung (x2, x3 bei identischem Treffer innerhalb 4s)
 		Env.NotificationLog = Env.NotificationLog or {}
-		local dedupKey = title .. "|" .. msg
+		local dedupKey = sevName .. "|" .. title .. "|" .. msg
 		local topEntry = Env.NotificationLog[1]
-		if topEntry and topEntry.Key == dedupKey and (os.clock() - (topEntry.Clock or 0)) < 3 then
+		if topEntry and topEntry.Key == dedupKey and (os.clock() - (topEntry.Clock or 0)) < 4 then
 			topEntry.Count = (topEntry.Count or 1) + 1
 			topEntry.Clock = os.clock()
 			topEntry.Time = os.date("%H:%M:%S")
 			if topEntry.Card and topEntry.Card.Parent and topEntry.TitleLabel then
-				topEntry.TitleLabel.Text = string.format("%s (x%d)", title, topEntry.Count)
+				topEntry.TitleLabel.Text = string.format("%s (×%d)", title, topEntry.Count)
 				if Env.RefreshNotifCenter then
 					pcall(Env.RefreshNotifCenter)
 				end
-				return
+				if Env.RefreshV62ToastHistory then
+					pcall(Env.RefreshV62ToastHistory)
+				end
+				return topEntry
 			end
 		else
 			table.insert(Env.NotificationLog, 1, {
 				Key = dedupKey,
 				Title = title,
 				Msg = msg,
-				Type = nType,
+				Type = sevName,
+				Icon = opts.Icon or info.Icon,
 				Time = os.date("%H:%M:%S"),
 				Clock = os.clock(),
 				Count = 1,
@@ -7796,88 +8173,177 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 			Env.UnreadNotifs = unread
 		end
 
-		local card = Instance.new("Frame", UI.toastHolder)
-		table.insert(Env.ToastCards, card)
-		card.Size = UDim2.new(1, 0, 0, 48)
-		card.BackgroundColor3 = Colors.GroupBg
-		corner(card, 6)
-		local st = stroke(card, Colors.Stroke, 1)
+		local root = ensureToastContainer()
+		local list = Env.ToastCards
+		for i = #list, 1, -1 do
+			local c = (type(list[i]) == "table" and list[i].Card) or list[i]
+			if not c or not c.Parent then
+				table.remove(list, i)
+			end
+		end
+		while #list >= (CONSTANTS.TOAST_MAX or 4) do
+			local oldest = table.remove(list, 1)
+			local c = (type(oldest) == "table" and oldest.Card) or oldest
+			if c and c.Parent then
+				c:Destroy()
+			end
+		end
 
-		local bar = Instance.new("Frame", card)
-		bar.Size = UDim2.new(0, 3, 1, -14)
-		bar.Position = UDim2.new(0, 6, 0, 5)
-		bar.BackgroundColor3 = col
-		corner(bar, 2)
+		local accentCol, bgCol, strokeCol = resolveToastColors(info)
+		local icon = opts.Icon or info.Icon or "ⓘ"
+		local animationName = opts.Animation or info.Animation or "FadeIn"
 
-		local t1 = Instance.new("TextLabel", card)
-		t1.Size = UDim2.new(1, -44, 0, 15)
-		t1.Position = UDim2.new(0, 14, 0, 5)
-		t1.BackgroundTransparency = 1
-		t1.Text = title
-		t1.Font = Enum.Font.GothamBold
-		t1.TextSize = 11
-		t1.TextColor3 = col
-		t1.TextXAlignment = Enum.TextXAlignment.Left
+		local card = Instance.new("Frame")
+		card.Name = "Toast_" .. sevName
+		card.Size = UDim2.fromOffset(CARD_WIDTH, CARD_HEIGHT)
+		card.Position = UDim2.new(1, -16 - CARD_WIDTH, 0, 16)
+		card.BackgroundColor3 = bgCol
+		card.BackgroundTransparency = 0
+		card.BorderSizePixel = 0
+		card.Active = true
+		card.Parent = root
+		corner(card, 8)
+		stroke(card, strokeCol, 1.5)
 
-		local t2 = Instance.new("TextLabel", card)
-		t2.Size = UDim2.new(1, -44, 0, 15)
-		t2.Position = UDim2.new(0, 14, 0, 21)
-		t2.BackgroundTransparency = 1
-		t2.Text = msg
-		t2.Font = Enum.Font.Gotham
-		t2.TextSize = 10
-		t2.TextColor3 = Colors.TextMain
-		t2.TextXAlignment = Enum.TextXAlignment.Left
-		t2.TextTruncate = Enum.TextTruncate.AtEnd
+		local accentBar = Instance.new("Frame", card)
+		accentBar.Name = "Accent"
+		accentBar.Size = UDim2.new(0, 3, 1, 0)
+		accentBar.BackgroundColor3 = accentCol
+		accentBar.BorderSizePixel = 0
+		corner(accentBar, 8)
 
-		-- Progress bar for remaining display duration
+		local iconBg = Instance.new("Frame", card)
+		iconBg.Name = "IconBg"
+		iconBg.Size = UDim2.fromOffset(36, 36)
+		iconBg.Position = UDim2.new(0, 12, 0.5, -18)
+		iconBg.BackgroundColor3 = accentCol
+		iconBg.BackgroundTransparency = 0.82
+		iconBg.BorderSizePixel = 0
+		corner(iconBg, 99)
+
+		local iconLabel = Instance.new("TextLabel", iconBg)
+		iconLabel.Name = "Icon"
+		iconLabel.Size = UDim2.fromScale(1, 1)
+		iconLabel.BackgroundTransparency = 1
+		iconLabel.Text = icon
+		iconLabel.Font = Enum.Font.GothamBold
+		iconLabel.TextSize = 19
+		iconLabel.TextColor3 = accentCol
+
+		local titleLabel = Instance.new("TextLabel", card)
+		titleLabel.Name = "Title"
+		titleLabel.Size = UDim2.new(1, -82, 0, 18)
+		titleLabel.Position = UDim2.new(0, 56, 0, 7)
+		titleLabel.BackgroundTransparency = 1
+		titleLabel.Text = title
+		titleLabel.Font = Enum.Font.GothamBold
+		titleLabel.TextSize = 12
+		titleLabel.TextColor3 = accentCol
+		titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+		titleLabel.TextTruncate = Enum.TextTruncate.AtEnd
+
+		local msgLabel = Instance.new("TextLabel", card)
+		msgLabel.Name = "Message"
+		msgLabel.Size = UDim2.new(1, -66, 0, 30)
+		msgLabel.Position = UDim2.new(0, 56, 0, 25)
+		msgLabel.BackgroundTransparency = 1
+		msgLabel.Text = msg
+		msgLabel.Font = Enum.Font.Gotham
+		msgLabel.TextSize = 10
+		msgLabel.TextColor3 = Color3.fromRGB(215, 218, 232)
+		msgLabel.TextXAlignment = Enum.TextXAlignment.Left
+		msgLabel.TextYAlignment = Enum.TextYAlignment.Top
+		msgLabel.TextWrapped = true
+
+		-- Progress-Bar fuer Auto-Dismiss
+		local dur = opts.Duration or Env.ToastTime or 2.3
+		if #msg > 40 then
+			dur += 0.8
+		end
 		local progBg = Instance.new("Frame", card)
 		progBg.Size = UDim2.new(1, -16, 0, 3)
-		progBg.Position = UDim2.new(0, 8, 1, -6)
+		progBg.Position = UDim2.new(0, 8, 1, -5)
 		progBg.BackgroundColor3 = Colors.TrackBg
 		progBg.BorderSizePixel = 0
 		corner(progBg, 2)
 		local progFill = Instance.new("Frame", progBg)
-		progFill.Size = UDim2.new(1, 0, 1, 0)
-		progFill.BackgroundColor3 = col
+		progFill.Size = UDim2.fromScale(1, 1)
+		progFill.BackgroundColor3 = accentCol
 		progFill.BorderSizePixel = 0
 		corner(progFill, 2)
-		local dur = Env.ToastTime or 2.3
-		tween(progFill, dur, { Size = UDim2.new(0, 0, 1, 0) })
+		nTween(progFill, dur, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, { Size = UDim2.fromScale(0, 1) })
 
+		local entry = { Card = card, Info = info, Created = os.clock(), TitleLabel = titleLabel }
+		table.insert(list, entry)
 		if Env.NotificationLog[1] then
 			Env.NotificationLog[1].Card = card
-			Env.NotificationLog[1].TitleLabel = t1
+			Env.NotificationLog[1].TitleLabel = titleLabel
 		end
+
+		local dismissBtn = Instance.new("TextButton", card)
+		dismissBtn.Size = UDim2.fromOffset(20, 20)
+		dismissBtn.Position = UDim2.new(1, -24, 0, 5)
+		dismissBtn.BackgroundTransparency = 1
+		dismissBtn.Text = "×"
+		dismissBtn.Font = Enum.Font.GothamBold
+		dismissBtn.TextSize = 14
+		dismissBtn.TextColor3 = Colors.TextMuted
+		dismissBtn.MouseButton1Click:Connect(function()
+			dismissToast(entry)
+		end)
+
+		-- Klick -> Aktion (z.B. Configs/Schutz/Combat Tab oeffnen)
+		local clickLayer = Instance.new("TextButton", card)
+		clickLayer.Name = "ClickAction"
+		clickLayer.Size = UDim2.new(1, -26, 1, 0)
+		clickLayer.BackgroundTransparency = 1
+		clickLayer.Text = ""
+		clickLayer.ZIndex = card.ZIndex
+		clickLayer.MouseButton1Click:Connect(function()
+			if not State.ToastClickAction then
+				return
+			end
+			if type(opts.OnClick) == "function" then
+				Runtime.Safe("ToastClick", opts.OnClick)
+			elseif info.Category then
+				openCategoryByName(info.Category)
+			end
+			dismissToast(entry)
+		end)
+
+		repositionToasts()
+		local animFn = NotifyAnimations[animationName] or NotifyAnimations.FadeIn
+		pcall(animFn, card, info)
+
+		-- Sound pro Typ (nur wenn UISounds aktiv)
+		if State.UISounds and State.ToastSoundPerType then
+			local soundId = opts.Sound or info.Sound
+			if type(soundId) == "string" and soundId ~= "" then
+				pcall(function()
+					local s = Instance.new("Sound")
+					s.SoundId = soundId
+					s.Volume = 0.45
+					s.Parent = card
+					s:Play()
+					s.Ended:Connect(function()
+						s:Destroy()
+					end)
+				end)
+			end
+		end
+
 		if Env.RefreshNotifCenter then
 			pcall(Env.RefreshNotifCenter)
 		end
-
-		local dismiss = Instance.new("TextButton", card)
-		dismiss.Size = UDim2.fromOffset(20, 20)
-		dismiss.Position = UDim2.new(1, -25, 0, 5)
-		dismiss.BackgroundTransparency = 1
-		dismiss.TextColor3 = Colors.TextMuted
-		Icons.Attach(dismiss, "close", false, 11)
-		dismiss.MouseButton1Click:Connect(function()
-			if card.Parent then
-				card:Destroy()
-			end
-		end)
+		if Env.RefreshV62ToastHistory then
+			pcall(Env.RefreshV62ToastHistory)
+		end
 
 		task.delay(dur, function()
-			if card and card.Parent then
-				tween(card, 0.2, { BackgroundTransparency = 1 })
-				tween(t1, 0.2, { TextTransparency = 1 })
-				tween(t2, 0.2, { TextTransparency = 1 })
-				tween(st, 0.2, { Transparency = 1 })
-				task.delay(0.22, function()
-					if card.Parent then
-						card:Destroy()
-					end
-				end)
-			end
+			dismissToast(entry)
 		end)
+
+		return entry
 	end
 	Env.Notify = Notify
 	task.delay(1.5, function()
@@ -8023,8 +8489,8 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 				ts
 			)
 		end
-		local toastType = (severity == "High" or severity == "Critical") and "Alert"
-			or (severity == "Medium" and "Warn" or "Info")
+		local toastType = (severity == "High" or severity == "Critical") and "Detection"
+			or (severity == "Medium" and "Warn" or "Detection")
 		if Env.Notify then
 			pcall(Env.Notify, header, body, toastType)
 		end
@@ -28958,7 +29424,7 @@ __BUNDLE_MODULES["features/protection"] = function(GP: GameProContext)
 			end
 		end
 
-		local CatUlt = CreateCategory("B", "Protection & V60")
+		local CatUlt = CreateCategory("B", "Schutz")
 
 		-- ------------------------------------------------------------------------
 		-- ------------------------------------------------------------------------
@@ -41134,7 +41600,7 @@ __BUNDLE_MODULES["features/v61_combat"] = function(GP: GameProContext)
 		p.Transparency = 0.35
 		p.Parent = workspace
 		peekMarker = p
-		Notify("Auto-Peek", "Peek-Anker gesetzt. Nach Schuss/Taste automatischer Rueckzug.", "Info")
+		Notify("Auto-Peek", "Peek-Anker gesetzt. Nach Schuss automatischer Rueckzug.", "Combat")
 	end
 	local function returnToPeekOrigin()
 		local root = Env.CachedRoot
@@ -41244,7 +41710,7 @@ __BUNDLE_MODULES["features/v61_combat"] = function(GP: GameProContext)
 			UI.fovCircle.Size = UDim2.new(0, p.fov * 2, 0, p.fov * 2)
 		end
 		Env.SyncSliderVisual("Global Smooth", p.smooth)
-		Notify("Weapon Preset", string.format("%s -> %s", toolName, presetKey), "Info")
+		Notify("Weapon Preset", string.format("%s -> %s", toolName, presetKey), "Combat")
 	end
 
 	-- Runtime Heartbeat for V61 Combat (Strafe-Assist, Auto-Peek, Damage-Log, Weapon Presets)
@@ -41980,7 +42446,7 @@ __BUNDLE_MODULES["features/v61_movement"] = function(GP: GameProContext)
 	gMoveLeft:Toggle("Double-Jump (Air-Jumps)", false, function(s)
 		State.DoubleJumpEnabled = s
 		if s and State.InfiniteJump then
-			Notify("Movement", "Hinweis: Infinite Jump ist aktiv und hat Vorrang vor Double-Jump.", "Warn")
+			Notify("Movement", "Infinite Jump ist aktiv und hat Vorrang auf Space vor Double-Jump.", "Movement")
 		end
 	end, { Gear = true, Info = "Begrenzte Luftspruenge (Infinite Jump hat Vorrang auf Space)." })
 	gMoveLeft:Slider("Max Air-Jumps", 1, 5, 1, "", function(v)
@@ -42595,7 +43061,7 @@ __BUNDLE_MODULES["features/v61_qol_perf"] = function(GP: GameProContext)
 			if Exec.HasFS then
 				Exec.SaveFile(Exec.ProfilesFolder .. "/preset_" .. slotName:gsub("%W+", "_") .. ".json", raw)
 			end
-			Notify("Presets", "Preset '" .. slotName .. "' gespeichert.", "Success")
+			Notify("Presets", "Preset '" .. slotName .. "' gespeichert (SHA:" .. tostring(Runtime.SHA256Engine or "luau") .. ").", "Save")
 		end
 	end
 	local function loadPresetSlot(slotName: string)
@@ -42608,7 +43074,7 @@ __BUNDLE_MODULES["features/v61_qol_perf"] = function(GP: GameProContext)
 		end
 		if raw and Env.ImportProfile then
 			local ok = pcall(Env.ImportProfile, raw)
-			Notify("Presets", ok and ("Preset '" .. slotName .. "' geladen.") or "Fehler beim Laden.", ok and "Success" or "Warn")
+			Notify("Presets", ok and ("Preset '" .. slotName .. "' geladen.") or "Fehler beim Laden.", ok and "Load" or "Error")
 		else
 			Notify("Presets", "Kein Preset fuer Slot '" .. slotName .. "' gefunden.", "Warn")
 		end
@@ -42789,6 +43255,92 @@ __BUNDLE_MODULES["features/v61_qol_perf"] = function(GP: GameProContext)
 			attachGlobalTooltips()
 		end
 	end, { Gear = false })
+	-- V62 Notification-System Einstellungen & History-Panel
+	local gNotifV62 = SubIfaceRef:AddGroupbox("Left", "I", "V62 Notifications & History")
+	gNotifV62:Dropdown("Toast-Position", { "Top-Right", "Bottom-Right", "Top-Center" }, 1, function(val)
+		State.ToastPosition = val
+		if Env.RepositionToasts then
+			Env.RepositionToasts()
+		end
+	end)
+	gNotifV62:Toggle("Toast Theme-Sync", true, function(s)
+		State.ToastThemeSync = s
+	end, { Gear = false, KeepOnDisarm = true })
+	gNotifV62:Toggle("Toast Klick-Aktion (Tab oeffnen)", true, function(s)
+		State.ToastClickAction = s
+	end, { Gear = false, KeepOnDisarm = true })
+	gNotifV62:Toggle("Toast Sound pro Typ", true, function(s)
+		State.ToastSoundPerType = s
+	end, { Gear = false, KeepOnDisarm = true })
+	local historyFilter = "ALL"
+	local historyBox = Instance.new("TextLabel", gNotifV62.Frame)
+	historyBox.Size = UDim2.new(1, -24, 0, 125)
+	historyBox.BackgroundColor3 = Colors.ElementBg
+	historyBox.TextColor3 = Colors.TextMain
+	historyBox.Font = Enum.Font.Code
+	historyBox.TextSize = 10
+	historyBox.TextXAlignment = Enum.TextXAlignment.Left
+	historyBox.TextYAlignment = Enum.TextYAlignment.Top
+	historyBox.TextWrapped = true
+	historyBox.Text = "Noch keine Notifications aufgezeichnet."
+	corner(historyBox, 5)
+	local function refreshToastHistory()
+		if not historyBox or not historyBox.Parent then
+			return
+		end
+		local lines = {}
+		for _, item in ipairs(Env.NotificationLog or {}) do
+			if historyFilter == "ALL" or item.Type == historyFilter then
+				local suffix = (item.Count and item.Count > 1) and (" (x" .. tostring(item.Count) .. ")") or ""
+				table.insert(lines, string.format("[%s] %s %s: %s%s", tostring(item.Time or ""), tostring(item.Icon or "•"), tostring(item.Title or ""), tostring(item.Msg or ""), suffix))
+				if #lines >= 8 then
+					break
+				end
+			end
+		end
+		historyBox.Text = #lines > 0 and table.concat(lines, "\n") or ("Keine Eintraege fuer Filter: " .. historyFilter)
+	end
+	Env.RefreshV62ToastHistory = refreshToastHistory
+	gNotifV62:Dropdown(
+		"History-Filter",
+		{ "ALL", "Info", "Success", "Warn", "Error", "Detection", "Recovery", "Save", "Load", "Combat", "Movement", "History" },
+		1,
+		function(val)
+			historyFilter = val
+			refreshToastHistory()
+		end
+	)
+	gNotifV62:ButtonRow({
+		{
+			Text = "Test Detection",
+			OnClick = function()
+				Notify("Anti-Fling", "Test-Erkennung (180 st/s) - Position gesichert.", "Detection")
+			end,
+		},
+		{
+			Text = "Test Save",
+			OnClick = function()
+				Notify("Profil gespeichert", "profile.json + SHA256 (" .. tostring(Runtime.SHA256Engine or "luau") .. ").", "Save")
+			end,
+		},
+	})
+	gNotifV62:ButtonRow({
+		{
+			Text = "Test Error",
+			OnClick = function()
+				Notify("Fehler-Test", "Beispiel fuer ShakeHard-Animation.", "Error")
+			end,
+		},
+		{
+			Text = "History leeren",
+			OnClick = function()
+				if Env.NotificationLog then
+					table.clear(Env.NotificationLog)
+				end
+				refreshToastHistory()
+			end,
+		},
+	})
 	local gStatsDash = SubDashRef:AddGroupbox("Right", "I", "Sitzungs-Statistik Overlay")
 	gStatsDash:Toggle("Statistik-Overlay HUD", false, function(s)
 		State.ShowStatsOverlay = s
@@ -49175,7 +49727,21 @@ do
 end
 
 --[[
-Änderungen in GamePro 61.0.0 für PC
+Änderungen in GamePro 62.0.0 für PC
+
+• Notification-System V62
+  - 11 semantische Typen (Info, Success, Warn, Error, Detection, Recovery, Save, Load, Combat, Movement, History)
+    mit eigenen Icons, Farben und 10 Animationen (SlideRight/Left/Up/Down, BounceIn, ScaleIn, Shake, ShakeHard, Pulse, FadeIn).
+  - Toast-Gruppierung (×N bei doppelten Meldungen innerhalb 4s), Auto-Dismiss-Progress-Bar, konfigurierbare Position
+    (Top-Right / Bottom-Right / Top-Center), Klick-Aktion (oeffnet zugehoerige Kategorie), Theme-Sync, Colorblind-Farben
+    und History-Panel mit Typ-Filter unter Personalisation -> Theme & Lang.
+
+• Bugfixes aus V61.1-Analyse
+  - Anti-Void Self-Awareness um AutoVaultEnabled, DashEnabled, AutoPeek und GlideEnabled erweitert.
+  - CategoryMap von V60-Waisen bereinigt und letzten Protection & V60-Aufruf auf Schutz umgestellt.
+  - Exec._lastPathPrune sauber vorinitialisiert (--!strict-kompatibel).
+
+Historie — Änderungen in GamePro 61.0.0 für PC
 
 • Infrastruktur & Architektur
   - Version 61.0.0 (Profil-Schema 7 kompatibel zu V60).
