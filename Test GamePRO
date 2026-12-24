@@ -1,5 +1,6 @@
 --!strict
--- GamePro 60.1.0 | PC | Luau | Ein-Datei-Version für eigene bzw. autorisierte Roblox-Projekte
+-- GamePro 61.0.0 | PC | Luau | Ein-Datei-Version für eigene bzw. autorisierte Roblox-Projekte
+-- V61 Upgrade: Combat+, Visuals+, Movement+, Schutz+, QoL/Performance+, Integration & Native-Crypto/Per-File Rate-Limit.
 -- Als LocalScript auf dem Client einsetzen, z. B. unter StarterPlayerScripts.
 -- F2 öffnet die Liste, Strg+L die Tastaturliste und Strg+K die Suche.
 -- Rechte Strg- oder Umschalttaste öffnet das Menü. Ende setzt zurück, Entf beendet die Sitzung.
@@ -42,8 +43,8 @@ type HudRegistry = { [GuiObject]: boolean }
 -- ============================================================================
 
 local Version = {
-	Major = 60,
-	Minor = 1,
+	Major = 61,
+	Minor = 0,
 	Patch = 0,
 	Name = "GamePro",
 	Platform = "PC",
@@ -198,9 +199,11 @@ do
 	Exec.WriteCount = 0
 	Exec.FailedWriteCount = 0
 	Exec.LastWriteErrorTime = "—"
-	Exec.WriteLimitPerSecond = 24
+	Exec.WriteLimitPerSecond = 24 -- V61: gilt pro Datei (per-file)
+	Exec.GlobalWriteLimitPerSecond = 120 -- V61: globales Burst-Limit ueber alle Dateien
 	Exec.ChecksumMaxBytes = 262144
 	Exec.WriteTimes = {}
+	Exec.WriteTimesByPath = {}
 	-- Integrity covers every JSON file in ProfilesFolder, including index, backups and place defaults.
 	local function isProfilesFolderJson(path)
 		return type(path) == "string"
@@ -335,16 +338,28 @@ do
 		local checksumEnabled = Exec.GetChecksumMode() ~= "off" and Exec.ProfileDigest ~= nil
 		local willWriteChecksum = coveredJson and checksumEnabled and #content <= maxBytes
 		if not skipRateLimit then
-			local times, now = Exec.WriteTimes, os.clock()
-			while times[1] and now - times[1] >= 1 do
-				table.remove(times, 1)
+			-- V61: Per-File Rate-Limit (24/s pro Datei) + globales Burst-Limit (120/s)
+			local now = os.clock()
+			local normPath = tostring(path):gsub("\\", "/")
+			local perFile = Exec.WriteTimesByPath[normPath]
+			if not perFile then
+				perFile = {}
+				Exec.WriteTimesByPath[normPath] = perFile
+			end
+			while perFile[1] and now - perFile[1] >= 1 do
+				table.remove(perFile, 1)
+			end
+			local globalTimes = Exec.WriteTimes
+			while globalTimes[1] and now - globalTimes[1] >= 1 do
+				table.remove(globalTimes, 1)
 			end
 			local cost = willWriteChecksum and 2 or 1
-			if (#times + cost) > Exec.WriteLimitPerSecond then
+			if (#perFile + cost) > Exec.WriteLimitPerSecond or (#globalTimes + cost) > (Exec.GlobalWriteLimitPerSecond or 120) then
 				return false, "write_rate_limit"
 			end
 			for _ = 1, cost do
-				table.insert(times, now)
+				table.insert(perFile, now)
+				table.insert(globalTimes, now)
 			end
 		end
 		Exec.EnsureFolder()
@@ -1284,6 +1299,10 @@ local Env: { [string]: any } = {
 		["V60 Mobility Suite"] = { Parent = "Tools", Icon = "S" },
 		["V60 Suite"] = { Parent = "Tools", Icon = "S" },
 		["Suite V60"] = { Parent = "Tools", Icon = "S" },
+		["V61 Suite"] = { Parent = "Tools", Icon = "S" },
+		["Suite V61"] = { Parent = "Tools", Icon = "S" },
+		["Protection & V61"] = { Parent = "Schutz", Icon = "B" },
+		["Integration"] = { Parent = "Tools", Icon = "S" },
 	},
 	PhaseOriginalCollide = {},
 	BlindOriginal = {},
@@ -1413,6 +1432,44 @@ local Env: { [string]: any } = {
 		AntiFlinch = "local",
 		AntiCooldown = "server-dependent",
 		InstantRespawn = "server-dependent",
+		-- V61 Features
+		PingBasedPrediction = "local",
+		CustomAnimResolver = "local",
+		MultiStageVisCheck = "local",
+		StrafeAssist = "local",
+		AutoPeek = "server-dependent",
+		DamageLogEnabled = "local",
+		WeaponAimPresetsEnabled = "local",
+		ESPVelocityVectors = "local",
+		ESPSpeedIndicator = "local",
+		ESPTeamDetection = "local",
+		ESPBoneHighlight = "local",
+		ESPHealthPrediction = "local",
+		ESPDistanceBoxColor = "local",
+		DashEnabled = "server-dependent",
+		DoubleJumpEnabled = "local",
+		GlideEnabled = "local",
+		AutoVaultEnabled = "local",
+		MoonGravityEnabled = "local",
+		SwimBoostEnabled = "server-dependent",
+		StickyWallEnabled = "local",
+		AntiAFK = "local",
+		AntiKickMonitor = "local",
+		ExploiterDetector = "local",
+		BanWaveMonitor = "local",
+		RateLimitDetector = "local",
+		AntiAutoMod = "local",
+		ServerHealthMonitor = "local",
+		AntiForceFieldBypass = "partial",
+		AdaptiveESPThrottle = "local",
+		PriorityESPRendering = "local",
+		BatchedPropertyWrites = "local",
+		ShowStatsOverlay = "local",
+		CompactDockMode = "local",
+		GlobalTooltipsEnabled = "local",
+		ServerAdapterEnabled = "server-dependent",
+		DiscordWebhookEnabled = "local",
+		ScreenshotOnDetection = "local",
 	},
 	deletedStack = {},
 	spawnedDummies = {},
@@ -1875,6 +1932,86 @@ local State = {
 	AntiFlinch = false,
 	AntiCooldown = false,
 	InstantRespawn = false,
+	-- V61 Combat
+	PingBasedPrediction = false,
+	PingPredictionScale = 1.0,
+	CustomAnimResolver = false,
+	ResolverBlend = 0.5,
+	MultiStageVisCheck = false,
+	VisMinPoints = 2,
+	StrafeAssist = false,
+	StrafeAssistRadius = 10,
+	StrafeAssistSpeed = 24,
+	AutoPeek = false,
+	AutoPeekReturnDelay = 0.25,
+	DamageLogEnabled = false,
+	DamageLogOverlay = false,
+	WeaponAimPresetsEnabled = false,
+	WeaponAimPresetProfile = "Auto (Tool Name)",
+	-- V61 Visuals / ESP
+	ESPVelocityVectors = false,
+	ESPVelocityScale = 0.35,
+	ESPSpeedIndicator = false,
+	ESPTeamDetection = false,
+	ESPShowTeammates = true,
+	ESPShowEnemies = true,
+	ItemESPWeapons = true,
+	ItemESPTools = true,
+	ItemESPPickups = true,
+	ESPBoneHighlight = false,
+	ESPBoneHighlightColor = Color3.fromRGB(255, 80, 120),
+	ESPHealthPrediction = false,
+	ESPExpectedHitDamage = 25,
+	ESPChamsStyle = "Glow", -- "Glow" | "Outline" | "Flat" | "Wireframe"
+	ESPDistanceBoxColor = false,
+	-- V61 Movement
+	DashEnabled = false,
+	DashStrength = 95,
+	DashCooldown = 1.2,
+	DoubleJumpEnabled = false,
+	DoubleJumpMaxAirJumps = 1,
+	DoubleJumpPower = 55,
+	GlideEnabled = false,
+	GlideMaxFallSpeed = 14,
+	AutoVaultEnabled = false,
+	AutoVaultMaxHeight = 4.5,
+	MoonGravityEnabled = false,
+	GravityMultiplier = 0.45,
+	SwimBoostEnabled = false,
+	SwimBoostSpeed = 48,
+	StickyWallEnabled = false,
+	-- V61 Protection
+	AntiAFK = false,
+	AntiKickMonitor = false,
+	ExploiterDetector = false,
+	ExploiterSpeedThreshold = 85,
+	ExploiterTPThreshold = 65,
+	BanWaveMonitor = false,
+	BanWaveKickCount = 4,
+	BanWaveWindowSec = 10,
+	RateLimitDetector = false,
+	AntiAutoMod = false,
+	ServerHealthMonitor = false,
+	ServerHealthHUD = false,
+	AntiForceFieldBypass = false,
+	-- V61 QoL & Performance
+	ColorblindMode = "Off", -- "Off" | "Deuteranopia" | "Protanopia" | "Tritanopia"
+	CompactDockMode = false,
+	CompactDockSide = "Top-Right",
+	GlobalTooltipsEnabled = false,
+	AutoBackupIntervalMin = 0,
+	ShowStatsOverlay = false,
+	AdaptiveESPThrottle = false,
+	PriorityESPRendering = false,
+	PriorityESPMaxEntities = 20,
+	BatchedPropertyWrites = true,
+	-- V61 Integration
+	ServerAdapterEnabled = false,
+	ServerAdapterName = "GameProServerAdapter",
+	DiscordWebhookEnabled = false,
+	DiscordWebhookUrl = "",
+	DiscordWebhookMinSeverity = "High",
+	ScreenshotOnDetection = false,
 }
 
 local Runtime = {}
@@ -1995,9 +2132,62 @@ do
 			end,
 		}
 	end
+	-- V61: Bevorzugt native Crypto-Bibliothek falls verfuegbar, sonst Pure-Luau-Fallback
+	local nativeSha256: ((string) -> string)? = nil
+	do
+		local function probeNative()
+			local fe = getfenv(0)
+			local roots = { fe }
+			if type(fe) == "table" and type(fe.getgenv) == "function" then
+				local okG, ge = pcall(fe.getgenv)
+				if okG and type(ge) == "table" then
+					table.insert(roots, 1, ge)
+				end
+			end
+			for _, r in ipairs(roots) do
+				if type(r) == "table" then
+					if type(r.crypt) == "table" and type(r.crypt.hash) == "function" then
+						return function(s: string): string
+							return string.lower(tostring(r.crypt.hash(s, "sha256")))
+						end
+					end
+					if type(r.crypto) == "table" and type(r.crypto.sha256) == "function" then
+						return function(s: string): string
+							return string.lower(tostring(r.crypto.sha256(s)))
+						end
+					end
+					if type(r.syn) == "table" and type(r.syn.crypt) == "table" and type(r.syn.crypt.hash) == "function" then
+						return function(s: string): string
+							return string.lower(tostring(r.syn.crypt.hash(s)))
+						end
+					end
+					if type(r.sha256) == "function" then
+						return function(s: string): string
+							return string.lower(tostring(r.sha256(s)))
+						end
+					end
+				end
+			end
+			return nil
+		end
+		local okProbe, fn = pcall(probeNative)
+		if okProbe and type(fn) == "function" then
+			local okTest, digest = pcall(fn, "")
+			if okTest and type(digest) == "string" and digest == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" then
+				nativeSha256 = fn
+			end
+		end
+	end
+	Runtime.SHA256Engine = nativeSha256 and "native" or "luau"
 	function Runtime.SHA256(data)
 		if type(data) ~= "string" then
 			error("SHA256 expects string, got " .. type(data), 2)
+		end
+		if nativeSha256 then
+			local okN, out = pcall(nativeSha256, data)
+			if okN and type(out) == "string" and #out == 64 then
+				return out
+			end
 		end
 		local band, bxor, bnot, ror, shr = bit.band, bit.bxor, bit.bnot, bit.rrotate, bit.rshift
 		local h = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 }
@@ -2079,6 +2269,15 @@ function Runtime.InstallMovement(Env, State)
 				or State.FlingActive
 				or State.VehicleFly
 				or State.WallClimb
+				or State.DashEnabled
+				or State.DoubleJumpEnabled
+				or State.GlideEnabled
+				or State.AutoVaultEnabled
+				or State.MoonGravityEnabled
+				or State.SwimBoostEnabled
+				or State.StickyWallEnabled
+				or State.StrafeAssist
+				or State.AutoPeek
 				or Env.IsSpeedMultiplierActive()
 			then
 				return true
@@ -10440,16 +10639,32 @@ __BUNDLE_MODULES["features/combat"] = function(GP: GameProContext)
 								finalPos = btPos
 							end
 						end
-						if not isSilent and State.AimPrediction and chosenPart.AssemblyLinearVelocity then
-							finalPos += chosenPart.AssemblyLinearVelocity * State.PredictionFactor
+						-- V61: Custom-Animation Resolver (korrigiert desynced Bone-Offsets anhand HRP + Velocity)
+						if State.CustomAnimResolver and Env.ResolveCustomAnimBone then
+							finalPos = Env.ResolveCustomAnimBone(t.Char, chosenPart, hrp, finalPos)
+						end
+						-- V61: Ping-basierte Prediction (ersetzt festen PredictionFactor dynamisch ueber Live-Ping)
+						if not isSilent and (State.AimPrediction or State.PingBasedPrediction) and chosenPart.AssemblyLinearVelocity then
+							local factor = State.PredictionFactor
+							if State.PingBasedPrediction and Env.GetPingPredictionFactor then
+								factor = Env.GetPingPredictionFactor()
+							end
+							finalPos += chosenPart.AssemblyLinearVelocity * factor
 						end
 
 						local screenPos, onScreen = camera:WorldToViewportPoint(finalPos)
 						if onScreen then
 							local dist2D = (Vector2.new(screenPos.X, screenPos.Y) - viewportCenter).Magnitude
 							if dist2D <= maxFOV then
-								if wallCheck and not IsTargetVisible(t.Char, chosenPart) then
-									continue
+								if wallCheck then
+									if State.MultiStageVisCheck and Env.CheckMultiStageVisibility then
+										local visTier = Env.CheckMultiStageVisibility(t.Char, chosenPart)
+										if visTier == 0 then
+											continue
+										end
+									elseif not IsTargetVisible(t.Char, chosenPart) then
+										continue
+									end
 								end
 
 								local score = dist2D
@@ -10492,6 +10707,7 @@ __BUNDLE_MODULES["features/combat"] = function(GP: GameProContext)
 			end
 
 			if bestTarget then
+				Env.LastTargetedBone = { Char = bestTarget.Char, Part = bestTarget.Part, Time = os.clock(), IsSilent = isSilent }
 				if isSilent and State.SilentTargetLock then
 					Env.LockedSilentTarget = bestTarget
 				elseif not isSilent and State.TargetLock then
@@ -34979,14 +35195,21 @@ __BUNDLE_MODULES["features/runtime_loop"] = function(GP: GameProContext)
 			or State.EnemyFOVCone
 			or State.KillAura
 		local entities = needEntities and GetAllEntities(false) or Env.EmptyEntities
+		if State.PriorityESPRendering and Env.FilterPriorityEntities and #entities > (State.PriorityESPMaxEntities or 20) then
+			entities = Env.FilterPriorityEntities(entities, State.PriorityESPMaxEntities or 20)
+		end
 		updateHitboxes(entities)
 		if State.WeaponSizeMod and os.clock() - lastWeaponScaleUpdate >= 0.25 then
 			lastWeaponScaleUpdate = os.clock()
 			UpdateWeaponScale()
 		end
 
+		local adaptiveMs = State.ESPIntervalMs or 1
+		if State.AdaptiveESPThrottle and Env.GetAdaptiveESPIntervalMs then
+			adaptiveMs = math.max(adaptiveMs, Env.GetAdaptiveESPIntervalMs(dt))
+		end
 		local espTargetSec = math.clamp(
-			math.max(State.ESPIntervalMs or 1, if Env.V60 and Env.V60.AutoPotatoActive then 65 else 1) / 1000,
+			math.max(adaptiveMs, if Env.V60 and Env.V60.AutoPotatoActive then 65 else 1) / 1000,
 			0.001,
 			1
 		)
@@ -40744,6 +40967,2043 @@ __BUNDLE_MODULES["features/themes_and_routes"] = function(GP: GameProContext)
 
 end
 
+
+-- ============================================================================
+-- GamePro V61 // features/v61_combat.lua
+-- (Ping-Prediction, Custom-Anim Resolver, Multi-Stage Raycast Visibility,
+--  Strafe-Assist, Auto-Peek, Damage-Log & Per-Weapon Aim Presets)
+-- ============================================================================
+__BUNDLE_MODULES["features/v61_combat"] = function(GP: GameProContext)
+	local Svc, player, Env, Colors, State, UI, Runtime, TrackConn =
+		GP.Svc, GP.player, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime, GP.TrackConn
+	local corner, stroke, Notify, CreateCategory = GP.corner, GP.stroke, GP.Notify, GP.CreateCategory
+	local camera = GP.camera
+	GP.OnCameraChanged(function(c)
+		camera = c
+	end)
+
+	-- 1. Live Ping Reader & Ping-based Prediction
+	local smoothedPingMs = 60
+	function Env.GetLivePingMs(): number
+		local ok, val = pcall(function()
+			local net = Svc.Stats:FindFirstChild("Network")
+			local ssi = net and net:FindFirstChild("ServerStatsItem")
+			local dp = ssi and ssi:FindFirstChild("Data Ping")
+			if dp and type((dp :: any).GetValue) == "function" then
+				return (dp :: any):GetValue()
+			end
+			return player:GetNetworkPing() * 1000
+		end)
+		local raw = (ok and Runtime.Finite(val) and val >= 0) and val or smoothedPingMs
+		smoothedPingMs = smoothedPingMs * 0.8 + raw * 0.2
+		return smoothedPingMs
+	end
+
+	function Env.GetPingPredictionFactor(): number
+		local pingSec = math.clamp(Env.GetLivePingMs() / 1000, 0.01, 0.45)
+		local scale = Runtime.Finite(State.PingPredictionScale) and State.PingPredictionScale or 1.0
+		return math.clamp(pingSec * 0.5 * scale, 0.01, 0.45)
+	end
+
+	-- 2. Custom-Animation Resolver
+	function Env.ResolveCustomAnimBone(char: Model, bone: BasePart, hrp: BasePart, basePos: Vector3): Vector3
+		local blend = math.clamp(State.ResolverBlend or 0.5, 0, 1)
+		local rel = hrp.CFrame:PointToObjectSpace(basePos)
+		local expectedY = if bone.Name == "Head" then 1.5 elseif bone.Name == "UpperTorso" then 0.4 else 0
+		local lateralDist = math.sqrt(rel.X * rel.X + rel.Z * rel.Z)
+		-- Wenn Custom-Animation den Bone extrem weit vom HRP wegzieht (>3.5 studs), sanft Richtung HRP-Anker aufloesen
+		if lateralDist > 3.5 or math.abs(rel.Y - expectedY) > 4.0 then
+			local anchored = (hrp.CFrame * CFrame.new(0, expectedY, 0)).Position
+			return basePos:Lerp(anchored, blend)
+		end
+		return basePos
+	end
+
+	-- 3. Multi-Stage Raycast Visibility Chain (Center + 4 Offsets)
+	local visParams = RaycastParams.new()
+	visParams.FilterType = Enum.RaycastFilterType.Exclude
+	function Env.CheckMultiStageVisibility(char: Model, part: BasePart): number
+		if not camera or not part or not part.Parent then
+			return 0
+		end
+		visParams.FilterDescendantsInstances = Env.CachedChar and { camera, Env.CachedChar } or { camera }
+		local origin = camera.CFrame.Position
+		local half = part.Size * 0.35
+		local offsets = {
+			Vector3.zero,
+			Vector3.new(half.X, 0, 0),
+			Vector3.new(-half.X, 0, 0),
+			Vector3.new(0, half.Y, 0),
+			Vector3.new(0, -half.Y, 0),
+		}
+		local hits = 0
+		for _, off in ipairs(offsets) do
+			local targetPt = part.CFrame:PointToWorldSpace(off)
+			local res = workspace:Raycast(origin, targetPt - origin, visParams)
+			if res == nil or res.Instance:IsDescendantOf(char) then
+				hits += 1
+			end
+		end
+		local minPts = math.clamp(math.floor(State.VisMinPoints or 2), 1, 5)
+		if hits >= minPts then
+			return hits >= 4 and 2 or 1 -- 2 = Full, 1 = Partial
+		end
+		return 0
+	end
+
+	-- 4. Auto-Peek Anchor + 3D Marker
+	local peekOriginCF: CFrame? = nil
+	local peekMarker: Part? = nil
+	local peekReturnAt: number? = nil
+	local function clearPeekMarker()
+		if peekMarker and peekMarker.Parent then
+			peekMarker:Destroy()
+		end
+		peekMarker = nil
+		peekOriginCF = nil
+		peekReturnAt = nil
+	end
+	local function setPeekOrigin()
+		local root = Env.CachedRoot
+		if not root or not root.Parent then
+			return
+		end
+		clearPeekMarker()
+		peekOriginCF = root.CFrame
+		local p = Instance.new("Part")
+		p.Name = "GameProAutoPeekMarker"
+		p.Shape = Enum.PartType.Cylinder
+		p.Size = Vector3.new(0.2, 4.5, 4.5)
+		p.CFrame = CFrame.new(root.Position - Vector3.new(0, 2.8, 0)) * CFrame.Angles(0, 0, math.rad(90))
+		p.Anchored = true
+		p.CanCollide = false
+		p.Material = Enum.Material.Neon
+		p.Color = Colors.Accent
+		p.Transparency = 0.35
+		p.Parent = workspace
+		peekMarker = p
+		Notify("Auto-Peek", "Peek-Anker gesetzt. Nach Schuss/Taste automatischer Rueckzug.", "Info")
+	end
+	local function returnToPeekOrigin()
+		local root = Env.CachedRoot
+		if peekOriginCF and root and root.Parent then
+			root.CFrame = peekOriginCF
+			Env.MarkUserTeleport(peekOriginCF)
+		end
+		peekReturnAt = nil
+	end
+	TrackConn(Svc.UIS.InputBegan:Connect(function(inp, gp)
+		if gp or not State.Running or not State.AutoPeek then
+			return
+		end
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 and peekOriginCF then
+			peekReturnAt = os.clock() + math.clamp(State.AutoPeekReturnDelay or 0.25, 0.05, 2.0)
+		end
+	end))
+
+	-- 5. Damage-Log / Hit-Log + HUD
+	Env.DamageLogEntries = {}
+	local trackedHealth: { [Humanoid]: { hp: number, owner: string } } = setmetatable({}, { __mode = "k" })
+	local dmgHud = Instance.new("Frame", UI.masterRoot)
+	dmgHud.Name = "V61DamageLogHUD"
+	dmgHud.Size = UDim2.fromOffset(290, 130)
+	dmgHud.Position = UDim2.new(0, 24, 1, -200)
+	dmgHud.BackgroundColor3 = Colors.WindowBg
+	dmgHud.BackgroundTransparency = 0.12
+	Env.SetHUDElementVisible(dmgHud, false)
+	corner(dmgHud, 6)
+	stroke(dmgHud, Colors.Stroke, 1)
+	local dmgTitle = Instance.new("TextLabel", dmgHud)
+	dmgTitle.Size = UDim2.new(1, -16, 0, 20)
+	dmgTitle.Position = UDim2.new(0, 8, 0, 4)
+	dmgTitle.BackgroundTransparency = 1
+	dmgTitle.Text = "DAMAGE / HIT LOG"
+	dmgTitle.Font = Enum.Font.GothamBold
+	dmgTitle.TextSize = 10
+	dmgTitle.TextColor3 = Colors.Accent
+	dmgTitle.TextXAlignment = Enum.TextXAlignment.Left
+	local dmgBody = Instance.new("TextLabel", dmgHud)
+	dmgBody.Size = UDim2.new(1, -16, 1, -28)
+	dmgBody.Position = UDim2.new(0, 8, 0, 24)
+	dmgBody.BackgroundTransparency = 1
+	dmgBody.Text = "Warte auf Treffer..."
+	dmgBody.Font = Enum.Font.Code
+	dmgBody.TextSize = 10
+	dmgBody.TextColor3 = Colors.TextMain
+	dmgBody.TextXAlignment = Enum.TextXAlignment.Left
+	dmgBody.TextYAlignment = Enum.TextYAlignment.Top
+	dmgBody.TextWrapped = true
+	dmgHud.InputBegan:Connect(function(i)
+		GP.DragController.StartOverlay(i, dmgHud)
+	end)
+
+	local function pushDamageLog(who: string, delta: number, remaining: number, isSelf: boolean)
+		local ts = os.date("%H:%M:%S")
+		local tag = isSelf and "IN" or "OUT"
+		local line = string.format("[%s] %s %s: -%.1f HP (%.0f left)", ts, tag, who, delta, math.max(0, remaining))
+		table.insert(Env.DamageLogEntries, 1, line)
+		while #Env.DamageLogEntries > 30 do
+			table.remove(Env.DamageLogEntries)
+		end
+		if not isSelf and remaining <= 0 and Env.Session then
+			Env.Session.kills = (Env.Session.kills or 0) + 1
+		end
+		if isSelf and remaining <= 0 and Env.Session then
+			Env.Session.deaths = (Env.Session.deaths or 0) + 1
+		end
+		local view = {}
+		for i = 1, math.min(6, #Env.DamageLogEntries) do
+			table.insert(view, Env.DamageLogEntries[i])
+		end
+		dmgBody.Text = table.concat(view, "\n")
+	end
+
+	-- 6. Aim-Assist Presets pro Waffe
+	local WEAPON_PRESETS = {
+		["Sniper / Precision"] = { fov = 95, smooth = 68, pred = 0.16, bone = "Head Only" },
+		["Rifle / Balanced"] = { fov = 145, smooth = 42, pred = 0.12, bone = "Head > Neck > Torso > Pelvis" },
+		["SMG / Close"] = { fov = 195, smooth = 28, pred = 0.08, bone = "Torso > Head > Pelvis" },
+		["Shotgun / Snap"] = { fov = 220, smooth = 18, pred = 0.06, bone = "Dynamic (Nearest Visible)" },
+	}
+	local lastEquippedWeapon = ""
+	local function applyWeaponPreset(toolName: string)
+		local lower = string.lower(toolName)
+		local presetKey = State.WeaponAimPresetProfile
+		if presetKey == "Auto (Tool Name)" then
+			if lower:find("sniper") or lower:find("awp") or lower:find("rail") or lower:find("bow") then
+				presetKey = "Sniper / Precision"
+			elseif lower:find("smg") or lower:find("uzi") or lower:find("mp5") or lower:find("p90") then
+				presetKey = "SMG / Close"
+			elseif lower:find("shotgun") or lower:find("pump") or lower:find("spas") then
+				presetKey = "Shotgun / Snap"
+			else
+				presetKey = "Rifle / Balanced"
+			end
+		end
+		local p = WEAPON_PRESETS[presetKey]
+		if not p then
+			return
+		end
+		State.AimFOV = p.fov
+		State.GlobalSmooth = p.smooth
+		State.PredictionFactor = p.pred
+		State.BonePriorityPreset = p.bone
+		if UI.fovCircle then
+			UI.fovCircle.Size = UDim2.new(0, p.fov * 2, 0, p.fov * 2)
+		end
+		Env.SyncSliderVisual("Global Smooth", p.smooth)
+		Notify("Weapon Preset", string.format("%s -> %s", toolName, presetKey), "Info")
+	end
+
+	-- Runtime Heartbeat for V61 Combat (Strafe-Assist, Auto-Peek, Damage-Log, Weapon Presets)
+	local strafeAngle = 0
+	TrackConn(Env.OnHeartbeat("V61Combat", function(dt)
+		if not State.Running then
+			return
+		end
+		-- Auto-Peek Return
+		if State.AutoPeek and peekReturnAt and os.clock() >= peekReturnAt then
+			returnToPeekOrigin()
+		end
+		-- Strafe-Assist (orbit around locked target)
+		if State.StrafeAssist and Env.CachedRoot and Env.CachedHum then
+			local target = Env.LockedZielkameraTarget or Env.LockedSilentTarget
+			if target and target.Part and target.Part.Parent and target.Hum and target.Hum.Health > 0 then
+				local center = target.Part.Position
+				local radius = math.clamp(State.StrafeAssistRadius or 10, 4, 30)
+				local spd = math.clamp(State.StrafeAssistSpeed or 24, 6, 60)
+				strafeAngle += (spd / math.max(radius, 1)) * dt
+				local desired = Vector3.new(
+					center.X + math.cos(strafeAngle) * radius,
+					Env.CachedRoot.Position.Y,
+					center.Z + math.sin(strafeAngle) * radius
+				)
+				local delta = desired - Env.CachedRoot.Position
+				if delta.Magnitude > 0.5 and delta.Magnitude < 45 then
+					Env.CachedHum:Move(delta.Unit, false)
+				end
+			end
+		end
+		-- Damage-Log Scan
+		if State.DamageLogEnabled then
+			for _, plr in ipairs(Svc.Players:GetPlayers()) do
+				local ch = plr.Character
+				local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+				if hum then
+					local prev = trackedHealth[hum]
+					if prev then
+						local diff = prev.hp - hum.Health
+						if diff >= 1.0 then
+							pushDamageLog(plr.DisplayName, diff, hum.Health, plr == player)
+						end
+						prev.hp = hum.Health
+					else
+						trackedHealth[hum] = { hp = hum.Health, owner = plr.DisplayName }
+					end
+				end
+			end
+			Env.SetHUDElementVisible(dmgHud, State.DamageLogOverlay == true)
+		else
+			Env.SetHUDElementVisible(dmgHud, false)
+		end
+		-- Per-Weapon Aim Presets
+		if State.WeaponAimPresetsEnabled and Env.CachedChar then
+			local tool = Env.CachedChar:FindFirstChildOfClass("Tool")
+			local tName = tool and tool.Name or ""
+			if tName ~= "" and tName ~= lastEquippedWeapon then
+				lastEquippedWeapon = tName
+				applyWeaponPreset(tName)
+			elseif tName == "" then
+				lastEquippedWeapon = ""
+			end
+		end
+	end, 0.10, 0.05))
+
+	-- UI Integration (Combat -> V61 Combat+)
+	local CatCombat = CreateCategory("A", "Combat")
+	local SubV61Combat = CatCombat:AddSubTab("A", "V61 Combat+")
+	local gPred = SubV61Combat:AddGroupbox("Left", "A", "Prediction, Resolver & Visibility")
+	gPred:Toggle("Ping-basierte Prediction", false, function(s)
+		State.PingBasedPrediction = s
+	end, { Gear = true, Info = "Ersetzt festen PredictionFactor dynamisch ueber echten Live-Ping." })
+	gPred:Slider("Ping Prediction Scale", 0.25, 2.5, 1.0, "x", function(v)
+		State.PingPredictionScale = v
+	end, 2)
+	gPred:Toggle("Custom-Animation Resolver", false, function(s)
+		State.CustomAnimResolver = s
+	end, { Gear = true, Info = "Korrigiert desynced Bone-Positionen bei Custom-Animations." })
+	gPred:Slider("Resolver Blend", 0.1, 1.0, 0.5, "", function(v)
+		State.ResolverBlend = v
+	end, 2)
+	gPred:Toggle("Multi-Stage Visibility Raycast", false, function(s)
+		State.MultiStageVisCheck = s
+	end, { Gear = false, Info = "Mehrstufige Sichtbarkeitspruefung (5 Punkte pro Bone) statt Boolean." })
+	gPred:Slider("Min Visible Points", 1, 5, 2, " pts", function(v)
+		State.VisMinPoints = v
+	end)
+
+	local gAssist = SubV61Combat:AddGroupbox("Right", "E", "Strafe, Auto-Peek, Damage-Log & Presets")
+	gAssist:Toggle("Target-Following / Strafe-Assist", false, function(s)
+		State.StrafeAssist = s
+	end, { Gear = true, Info = "Bewegt sich dynamisch um das gelockte Ziel." })
+	gAssist:Slider("Strafe Radius", 4, 30, 10, " st", function(v)
+		State.StrafeAssistRadius = v
+	end)
+	gAssist:Slider("Strafe Speed", 6, 60, 24, "", function(v)
+		State.StrafeAssistSpeed = v
+	end)
+	gAssist:Toggle("Peek-Assist / Auto-Peek", false, function(s)
+		State.AutoPeek = s
+		if s then
+			setPeekOrigin()
+		else
+			clearPeekMarker()
+		end
+	end, { Gear = true, Info = "Setzt Peek-Anker und zieht nach Schuss automatisch zurueck." })
+	gAssist:Slider("Auto-Peek Return Delay", 0.05, 1.5, 0.25, "s", function(v)
+		State.AutoPeekReturnDelay = v
+	end, 2)
+	gAssist:FullButton("Setze neuen Auto-Peek Anker", setPeekOrigin)
+	gAssist:Toggle("Damage-Log / Hit-Log", false, function(s)
+		State.DamageLogEnabled = s
+	end, { Gear = false })
+	gAssist:Toggle("Damage-Log HUD anzeigen", false, function(s)
+		State.DamageLogOverlay = s
+		Env.SetHUDElementVisible(dmgHud, s and State.DamageLogEnabled)
+	end, { Gear = false })
+	gAssist:Toggle("Aim-Assist Presets pro Waffe", false, function(s)
+		State.WeaponAimPresetsEnabled = s
+	end, { Gear = false })
+	gAssist:Dropdown(
+		"Weapon Preset Modus",
+		{ "Auto (Tool Name)", "Sniper / Precision", "Rifle / Balanced", "SMG / Close", "Shotgun / Snap" },
+		1,
+		function(val)
+			State.WeaponAimPresetProfile = val
+			if State.WeaponAimPresetsEnabled and Env.CachedChar then
+				local tool = Env.CachedChar:FindFirstChildOfClass("Tool")
+				if tool then
+					applyWeaponPreset(tool.Name)
+				end
+			end
+		end
+	)
+
+	Env.RegisterCleanup("V61Combat", function()
+		clearPeekMarker()
+		if dmgHud and dmgHud.Parent then
+			dmgHud:Destroy()
+		end
+	end)
+end
+
+-- ============================================================================
+-- GamePro V61 // features/v61_visuals.lua
+-- (Skeleton-Prediction Vektoren, Speed-Indikator, Team-Erkennung, Item-Kategorien,
+--  Bone-Highlight, Health-Prediction-Bar, Chams-Styles & Distance-Box-Colors)
+-- ============================================================================
+__BUNDLE_MODULES["features/v61_visuals"] = function(GP: GameProContext)
+	local Svc, player, Env, Colors, State, UI, Runtime, TrackConn =
+		GP.Svc, GP.player, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime, GP.TrackConn
+	local corner, stroke, CreateCategory = GP.corner, GP.stroke, GP.CreateCategory
+	local camera = GP.camera
+	GP.OnCameraChanged(function(c)
+		camera = c
+	end)
+
+	local v61EspFolder = Instance.new("Folder", UI.espCanvas)
+	v61EspFolder.Name = "V61VisualsOverlay"
+	local v61Nodes: { [string]: any } = {}
+
+	local boneAdornment: BoxHandleAdornment? = nil
+	local chamsWireframes: { [Model]: SelectionBox } = {}
+
+	local function getDistColor(distM: number): Color3
+		local cClose = State.ArrowColClose or Color3.fromRGB(245, 65, 65)
+		local cMid = State.ArrowColMid or Color3.fromRGB(245, 185, 55)
+		local cFar = State.ArrowColFar or Color3.fromRGB(85, 225, 105)
+		local dClose = State.ArrowCloseDist or 25
+		local dFar = math.max(dClose + 10, State.ArrowFarDist or 250)
+		local dMid = (dClose + dFar) * 0.5
+		if distM <= dClose then
+			return cClose
+		elseif distM <= dMid then
+			return cClose:Lerp(cMid, math.clamp((distM - dClose) / math.max(dMid - dClose, 1), 0, 1))
+		else
+			return cMid:Lerp(cFar, math.clamp((distM - dMid) / math.max(dFar - dMid, 1), 0, 1))
+		end
+	end
+	Env.GetDistanceESPColor = getDistColor
+
+	local function getOrCreateV61Node(id: string)
+		if v61Nodes[id] then
+			return v61Nodes[id]
+		end
+		local vecLine = Instance.new("Frame", v61EspFolder)
+		vecLine.AnchorPoint = Vector2.new(0.5, 0.5)
+		vecLine.BorderSizePixel = 0
+		vecLine.BackgroundColor3 = Color3.fromRGB(80, 220, 255)
+		vecLine.Visible = false
+
+		local infoLbl = Instance.new("TextLabel", v61EspFolder)
+		infoLbl.AnchorPoint = Vector2.new(0.5, 0)
+		infoLbl.Size = UDim2.fromOffset(170, 18)
+		infoLbl.BackgroundTransparency = 1
+		infoLbl.Font = Enum.Font.GothamBold
+		infoLbl.TextSize = 10
+		infoLbl.TextStrokeTransparency = 0.3
+		infoLbl.Visible = false
+
+		local predBg = Instance.new("Frame", v61EspFolder)
+		predBg.AnchorPoint = Vector2.new(0.5, 0)
+		predBg.Size = UDim2.fromOffset(64, 5)
+		predBg.BackgroundColor3 = Color3.fromRGB(25, 25, 32)
+		predBg.BorderSizePixel = 0
+		predBg.Visible = false
+		local predRemain = Instance.new("Frame", predBg)
+		predRemain.Size = UDim2.fromScale(1, 1)
+		predRemain.BackgroundColor3 = Colors.Success
+		predRemain.BorderSizePixel = 0
+		local predDmg = Instance.new("Frame", predBg)
+		predDmg.Size = UDim2.fromScale(0, 1)
+		predDmg.BackgroundColor3 = Colors.Danger
+		predDmg.BorderSizePixel = 0
+
+		local boxOutline = Instance.new("Frame", v61EspFolder)
+		boxOutline.BackgroundTransparency = 1
+		boxOutline.Visible = false
+		local boxStroke = stroke(boxOutline, Color3.new(1, 1, 1), 1.4)
+
+		local node = {
+			VecLine = vecLine,
+			InfoLbl = infoLbl,
+			PredBg = predBg,
+			PredRemain = predRemain,
+			PredDmg = predDmg,
+			BoxOutline = boxOutline,
+			BoxStroke = boxStroke,
+		}
+		v61Nodes[id] = node
+		return node
+	end
+
+	local function hideV61Node(n)
+		n.VecLine.Visible = false
+		n.InfoLbl.Visible = false
+		n.PredBg.Visible = false
+		n.BoxOutline.Visible = false
+	end
+
+	-- Item Category Classifier (Weapons / Tools / Pickups)
+	function Env.ClassifyItemCategory(inst: Instance): string
+		local lower = string.lower(inst.Name)
+		if
+			lower:find("gun")
+			or lower:find("rifle")
+			or lower:find("sword")
+			or lower:find("knife")
+			or lower:find("sniper")
+			or lower:find("pistol")
+			or lower:find("bow")
+		then
+			return "Weapons"
+		elseif inst:IsA("Tool") then
+			return "Tools"
+		end
+		return "Pickups"
+	end
+
+	function Env.IsItemCategoryEnabled(cat: string): boolean
+		if cat == "Weapons" then
+			return State.ItemESPWeapons ~= false
+		elseif cat == "Tools" then
+			return State.ItemESPTools ~= false
+		else
+			return State.ItemESPPickups ~= false
+		end
+	end
+
+	-- Render loop for V61 Visuals
+	TrackConn(Env.OnHeartbeat("V61Visuals", function()
+		if not State.Running or not camera then
+			return
+		end
+		local anyOn = State.ESPVelocityVectors
+			or State.ESPSpeedIndicator
+			or State.ESPTeamDetection
+			or State.ESPHealthPrediction
+			or State.ESPDistanceBoxColor
+			or State.ESPBoneHighlight
+			or State.ESPChams
+		if not anyOn or Env.IsHUDHidden() then
+			for _, n in pairs(v61Nodes) do
+				hideV61Node(n)
+			end
+			if boneAdornment then
+				boneAdornment.Adornee = nil
+			end
+			for m, sb in pairs(chamsWireframes) do
+				sb:Destroy()
+				chamsWireframes[m] = nil
+			end
+			return
+		end
+
+		-- Bone-Highlight für aktuell anvisierten Hitbox-Bone
+		if State.ESPBoneHighlight and Env.LastTargetedBone and (os.clock() - (Env.LastTargetedBone.Time or 0)) < 0.75 then
+			local part = Env.LastTargetedBone.Part
+			if part and part.Parent then
+				if not boneAdornment or not boneAdornment.Parent then
+					local bh = Instance.new("BoxHandleAdornment")
+					bh.Name = "GameProV61BoneHighlight"
+					bh.AlwaysOnTop = true
+					bh.ZIndex = 10
+					bh.Transparency = 0.35
+					bh.Parent = UI.chamsFolder
+					boneAdornment = bh
+				end
+				boneAdornment.Adornee = part
+				boneAdornment.Size = part.Size + Vector3.new(0.18, 0.18, 0.18)
+				boneAdornment.Color3 = State.ESPBoneHighlightColor or Color3.fromRGB(255, 80, 120)
+			elseif boneAdornment then
+				boneAdornment.Adornee = nil
+			end
+		elseif boneAdornment then
+			boneAdornment.Adornee = nil
+		end
+
+		local entities = GP.GetAllEntities(false)
+		local seen: { [string]: boolean } = {}
+		local myTeam = player.Team
+
+		for _, ent in ipairs(entities) do
+			if ent.Char == Env.CachedChar then
+				continue
+			end
+			local char = ent.Char
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			if not hum or not hrp or not hrp:IsA("BasePart") or (hum.Health <= 0 and not State.ESPShowDead) then
+				continue
+			end
+
+			-- Team-Erkennung Filter
+			local isTeammate = (not ent.IsNPC) and myTeam ~= nil and ent.Team == myTeam
+			if State.ESPTeamDetection then
+				if isTeammate and not State.ESPShowTeammates then
+					continue
+				end
+				if not isTeammate and not State.ESPShowEnemies then
+					continue
+				end
+			end
+
+			local distM = (camera.CFrame.Position - hrp.Position).Magnitude / 3.2
+			if distM > (State.MaxESPDistance or 500) then
+				continue
+			end
+
+			seen[ent.Id] = true
+			local node = getOrCreateV61Node(ent.Id)
+			local sp, onScr = camera:WorldToViewportPoint(hrp.Position)
+
+			-- 1. Skeleton/Movement Prediction Vector
+			if State.ESPVelocityVectors and onScr then
+				local vel = hrp.AssemblyLinearVelocity
+				if vel.Magnitude > 1.5 then
+					local future = hrp.Position + vel * (State.ESPVelocityScale or 0.35)
+					local fp, fOn = camera:WorldToViewportPoint(future)
+					if fOn then
+						local dx, dy = fp.X - sp.X, fp.Y - sp.Y
+						local len = math.sqrt(dx * dx + dy * dy)
+						if len >= 2 then
+							node.VecLine.Position = UDim2.fromOffset((sp.X + fp.X) * 0.5, (sp.Y + fp.Y) * 0.5)
+							node.VecLine.Size = UDim2.fromOffset(len, 2)
+							node.VecLine.Rotation = math.deg(math.atan2(dy, dx))
+							node.VecLine.BackgroundColor3 = isTeammate and Colors.Success or Color3.fromRGB(80, 220, 255)
+							node.VecLine.Visible = true
+						else
+							node.VecLine.Visible = false
+						end
+					else
+						node.VecLine.Visible = false
+					end
+				else
+					node.VecLine.Visible = false
+				end
+			else
+				node.VecLine.Visible = false
+			end
+
+			-- 2. Speed-Indikator + Team-Badge
+			if (State.ESPSpeedIndicator or State.ESPTeamDetection) and onScr then
+				local tags = {}
+				if State.ESPTeamDetection then
+					local teamTag = if ent.IsNPC then "[NPC]" elseif isTeammate then "[ALLY]" else "[ENEMY]"
+					table.insert(tags, teamTag)
+				end
+				if State.ESPSpeedIndicator then
+					table.insert(tags, string.format("%.1f st/s", hrp.AssemblyLinearVelocity.Magnitude))
+				end
+				node.InfoLbl.Text = table.concat(tags, " ")
+				node.InfoLbl.TextColor3 = if isTeammate then Colors.Success elseif State.ESPDistanceBoxColor then getDistColor(distM) else Colors.TextMain
+				node.InfoLbl.Position = UDim2.fromOffset(sp.X, sp.Y + 26)
+				node.InfoLbl.Visible = true
+			else
+				node.InfoLbl.Visible = false
+			end
+
+			-- 3. Health-Prediction-Bar (Schaden-Vorschau)
+			if State.ESPHealthPrediction and onScr then
+				local maxHp = math.max(hum.MaxHealth, 1)
+				local curPct = math.clamp(hum.Health / maxHp, 0, 1)
+				local hitDmg = math.max(1, State.ESPExpectedHitDamage or 25)
+				local afterPct = math.clamp((hum.Health - hitDmg) / maxHp, 0, 1)
+				node.PredBg.Position = UDim2.fromOffset(sp.X, sp.Y - 36)
+				node.PredRemain.Size = UDim2.fromScale(afterPct, 1)
+				node.PredRemain.BackgroundColor3 = afterPct <= 0 and Colors.Danger or Colors.Success
+				node.PredDmg.Position = UDim2.fromScale(afterPct, 0)
+				node.PredDmg.Size = UDim2.fromScale(math.max(0, curPct - afterPct), 1)
+				node.PredBg.Visible = true
+			else
+				node.PredBg.Visible = false
+			end
+
+			-- 4. Distance-based Coloring für ESP-Boxen
+			if State.ESPDistanceBoxColor and Env.ESPBounds then
+				local bx, by, bw, bh = Env.ESPBounds(hrp)
+				if bx then
+					node.BoxOutline.Position = UDim2.fromOffset(bx, by)
+					node.BoxOutline.Size = UDim2.fromOffset(bw, bh)
+					node.BoxStroke.Color = getDistColor(distM)
+					node.BoxOutline.Visible = true
+				else
+					node.BoxOutline.Visible = false
+				end
+			else
+				node.BoxOutline.Visible = false
+			end
+
+			-- 5. Chams-Styles (Glow / Outline / Flat / Wireframe)
+			if State.ESPChams then
+				local style = State.ESPChamsStyle or "Glow"
+				local hl = UI.chamsFolder:FindFirstChild("Chams_" .. ent.Id)
+				if hl and hl:IsA("Highlight") then
+					if style == "Outline" then
+						hl.FillTransparency = 1
+						hl.OutlineTransparency = 0
+					elseif style == "Flat" then
+						hl.FillTransparency = 0.15
+						hl.OutlineTransparency = 1
+					elseif style == "Wireframe" then
+						hl.FillTransparency = 1
+						hl.OutlineTransparency = 0.2
+					else -- Glow
+						hl.FillTransparency = (State.ChamsFillTrans or 65) / 100
+						hl.OutlineTransparency = 0
+					end
+					if State.ESPDistanceBoxColor then
+						local dc = getDistColor(distM)
+						hl.FillColor = dc
+						hl.OutlineColor = dc
+					end
+				end
+				if style == "Wireframe" then
+					if not chamsWireframes[char] or not chamsWireframes[char].Parent then
+						local sb = Instance.new("SelectionBox")
+						sb.Name = "GameProWireframe"
+						sb.LineThickness = 0.04
+						sb.SurfaceTransparency = 1
+						sb.Adornee = char
+						sb.Parent = UI.chamsFolder
+						chamsWireframes[char] = sb
+					end
+					chamsWireframes[char].Color3 = State.ESPDistanceBoxColor and getDistColor(distM) or State.ColChams
+				elseif chamsWireframes[char] then
+					chamsWireframes[char]:Destroy()
+					chamsWireframes[char] = nil
+				end
+			elseif chamsWireframes[char] then
+				chamsWireframes[char]:Destroy()
+				chamsWireframes[char] = nil
+			end
+		end
+
+		for id, n in pairs(v61Nodes) do
+			if not seen[id] then
+				hideV61Node(n)
+			end
+		end
+	end, 0.08, 0.03))
+
+	-- UI Integration (Visuals -> V61 Visuals+)
+	local CatVisuals = CreateCategory("V", "Visuals")
+	local SubV61Vis = CatVisuals:AddSubTab("V", "V61 Visuals+")
+	local gVisLeft = SubV61Vis:AddGroupbox("Left", "V", "Prediction, Speed, Team & Health Preview")
+	gVisLeft:Toggle("Skeleton-Prediction (Bewegungsvektoren)", false, function(s)
+		State.ESPVelocityVectors = s
+	end, { Gear = true, Info = "Zeichnet Bewegungsvektoren in Laufrichtung der Spieler." })
+	gVisLeft:Slider("Vektor-Laenge (Sek.)", 0.1, 1.5, 0.35, "s", function(v)
+		State.ESPVelocityScale = v
+	end, 2)
+	gVisLeft:Toggle("Speed-Indikator pro Spieler", false, function(s)
+		State.ESPSpeedIndicator = s
+	end, { Gear = false })
+	gVisLeft:Toggle("Team-Erkennung (Ally/Enemy Filter)", false, function(s)
+		State.ESPTeamDetection = s
+	end, { Gear = false })
+	gVisLeft:Toggle("Teammates anzeigen", true, function(s)
+		State.ESPShowTeammates = s
+	end, { Gear = false })
+	gVisLeft:Toggle("Gegner anzeigen", true, function(s)
+		State.ESPShowEnemies = s
+	end, { Gear = false })
+	gVisLeft:Toggle("Health-Prediction-Bar (Schaden-Vorschau)", false, function(s)
+		State.ESPHealthPrediction = s
+	end, { Gear = false })
+	gVisLeft:Slider("Erwarteter Hit-Schaden", 5, 150, 25, " HP", function(v)
+		State.ESPExpectedHitDamage = v
+	end)
+
+	local gVisRight = SubV61Vis:AddGroupbox("Right", "D", "Chams-Styles, Bone-Highlight & Item-Kategorien")
+	gVisRight:Dropdown("Chams-Style", { "Glow", "Outline", "Flat", "Wireframe" }, 1, function(val)
+		State.ESPChamsStyle = val
+	end)
+	gVisRight:Toggle("Distance-based Box Coloring", false, function(s)
+		State.ESPDistanceBoxColor = s
+	end, { Gear = true, Info = "Faerbt ESP-Boxen & Chams nach Entfernung (Nah/Mittel/Fern)." })
+	gVisRight:Toggle("Bone-Highlight (Aktiver Ziel-Bone)", false, function(s)
+		State.ESPBoneHighlight = s
+	end, {
+		Gear = false,
+		Color = State.ESPBoneHighlightColor,
+		OnColor = function(c)
+			State.ESPBoneHighlightColor = c
+		end,
+	})
+	gVisRight:Section("Item-ESP Kategorien")
+	gVisRight:Toggle("Item-Kategorie: Waffen", true, function(s)
+		State.ItemESPWeapons = s
+	end, { Gear = false })
+	gVisRight:Toggle("Item-Kategorie: Tools", true, function(s)
+		State.ItemESPTools = s
+	end, { Gear = false })
+	gVisRight:Toggle("Item-Kategorie: Pickups", true, function(s)
+		State.ItemESPPickups = s
+	end, { Gear = false })
+
+	Env.RegisterCleanup("V61Visuals", function()
+		if v61EspFolder and v61EspFolder.Parent then
+			v61EspFolder:Destroy()
+		end
+		if boneAdornment and boneAdornment.Parent then
+			boneAdornment:Destroy()
+		end
+		for m, sb in pairs(chamsWireframes) do
+			if sb and sb.Parent then
+				sb:Destroy()
+			end
+			chamsWireframes[m] = nil
+		end
+	end)
+end
+
+-- ============================================================================
+-- GamePro V61 // features/v61_movement.lua
+-- (Dash/Sprint-Burst, Double-Jump, Glide/Slow-Fall, Auto-Vault,
+--  Moon-Gravity, Swim-Boost & Sticky-Wall)
+-- ============================================================================
+__BUNDLE_MODULES["features/v61_movement"] = function(GP: GameProContext)
+	local Svc, Env, State, TrackConn, Notify, CreateCategory =
+		GP.Svc, GP.Env, GP.State, GP.TrackConn, GP.Notify, GP.CreateCategory
+	local camera = GP.camera
+	GP.OnCameraChanged(function(c)
+		camera = c
+	end)
+
+	local lastDashAt = 0
+	local airJumpsUsed = 0
+	local vaultParams = RaycastParams.new()
+	vaultParams.FilterType = Enum.RaycastFilterType.Exclude
+
+	local function triggerDash()
+		if not State.DashEnabled then
+			return
+		end
+		local now = os.clock()
+		if (now - lastDashAt) < (State.DashCooldown or 1.2) then
+			return
+		end
+		local root, hum = Env.CachedRoot, Env.CachedHum
+		if not root or not root.Parent or not hum then
+			return
+		end
+		lastDashAt = now
+		Env.LastUserMoveModTime = now
+		local dir = hum.MoveDirection
+		if dir.Magnitude < 0.05 and camera then
+			local look = camera.CFrame.LookVector
+			dir = Vector3.new(look.X, 0, look.Z)
+		end
+		if dir.Magnitude > 0.01 then
+			dir = dir.Unit
+			local strength = math.clamp(State.DashStrength or 95, 25, 220)
+			if State.SafeMode then
+				strength = math.min(strength, 65)
+			end
+			root.AssemblyLinearVelocity = Vector3.new(dir.X * strength, math.max(root.AssemblyLinearVelocity.Y, 10), dir.Z * strength)
+		end
+	end
+	Env.TriggerDash = triggerDash
+
+	-- Double-Jump Listener (endlich statt Infinite Jump)
+	TrackConn(Svc.UIS.JumpRequest:Connect(function()
+		if not State.Running or not State.DoubleJumpEnabled or State.InfiniteJump then
+			return
+		end
+		local hum, root = Env.CachedHum, Env.CachedRoot
+		if not hum or not root or not hum.Parent then
+			return
+		end
+		local st = hum:GetState()
+		if st == Enum.HumanoidStateType.Freefall or st == Enum.HumanoidStateType.Jumping then
+			local maxAir = math.clamp(math.floor(State.DoubleJumpMaxAirJumps or 1), 1, 5)
+			if airJumpsUsed < maxAir then
+				airJumpsUsed += 1
+				Env.LastUserMoveModTime = os.clock()
+				local jp = math.clamp(State.DoubleJumpPower or 55, 25, 140)
+				if State.SafeMode then
+					jp = math.min(jp, 75)
+				end
+				local vel = root.AssemblyLinearVelocity
+				root.AssemblyLinearVelocity = Vector3.new(vel.X, jp, vel.Z)
+				hum:ChangeState(Enum.HumanoidStateType.Jumping)
+			end
+		end
+	end))
+
+	-- Dash Hotkey (LeftShift + Q oder konfigurierbare Taste)
+	TrackConn(Svc.UIS.InputBegan:Connect(function(inp, gp)
+		if gp or not State.Running or not State.DashEnabled then
+			return
+		end
+		if inp.KeyCode == Enum.KeyCode.Q and Svc.UIS:IsKeyDown(Enum.KeyCode.LeftShift) then
+			triggerDash()
+		end
+	end))
+
+	local function applyMoonGravity()
+		local baseG = Env.OrigLighting.Gravity or 196.2
+		if State.MoonGravityEnabled then
+			Env.GravityTouched = true
+			workspace.Gravity = math.clamp(baseG * (State.GravityMultiplier or 0.45), 10, 400)
+		elseif Env.GravityTouched then
+			workspace.Gravity = baseG
+			Env.GravityTouched = false
+		end
+	end
+
+	TrackConn(Env.OnHeartbeat("V61Movement", function()
+		if not State.Running then
+			return
+		end
+		local hum, root = Env.CachedHum, Env.CachedRoot
+		if not hum or not root or not hum.Parent or not root.Parent then
+			return
+		end
+
+		-- Reset Double-Jump counter on ground
+		if hum.FloorMaterial ~= Enum.Material.Air then
+			airJumpsUsed = 0
+		end
+
+		-- Glide / Slow-Fall
+		if State.GlideEnabled and not State.Fly then
+			local vel = root.AssemblyLinearVelocity
+			local maxFall = math.clamp(State.GlideMaxFallSpeed or 14, 2, 45)
+			if vel.Y < -maxFall and (Svc.UIS:IsKeyDown(Enum.KeyCode.Space) or hum:GetState() == Enum.HumanoidStateType.Freefall) then
+				root.AssemblyLinearVelocity = Vector3.new(vel.X, -maxFall, vel.Z)
+			end
+		end
+
+		-- Swim-Boost
+		if State.SwimBoostEnabled and hum:GetState() == Enum.HumanoidStateType.Swimming then
+			local dir = hum.MoveDirection
+			if dir.Magnitude > 0.05 then
+				local spd = math.clamp(State.SwimBoostSpeed or 48, 16, 150)
+				if State.SafeMode then
+					spd = math.min(spd, 32)
+				end
+				root.AssemblyLinearVelocity = dir.Unit * spd + Vector3.new(0, root.AssemblyLinearVelocity.Y * 0.5, 0)
+			end
+		end
+
+		-- Auto-Vault (niedrige Hindernisse automatisch ueberklettern)
+		if State.AutoVaultEnabled and not State.Fly and hum.MoveDirection.Magnitude > 0.1 and Env.CachedChar then
+			vaultParams.FilterDescendantsInstances = { Env.CachedChar }
+			local fwd = hum.MoveDirection.Unit
+			local lowRay = workspace:Raycast(root.Position - Vector3.new(0, 1.2, 0), fwd * 3.0, vaultParams)
+			if lowRay then
+				local maxH = math.clamp(State.AutoVaultMaxHeight or 4.5, 2.0, 8.0)
+				local highRay = workspace:Raycast(root.Position + Vector3.new(0, maxH - 1.0, 0), fwd * 3.4, vaultParams)
+				if not highRay then
+					Env.LastUserMoveModTime = os.clock()
+					local vel = root.AssemblyLinearVelocity
+					root.AssemblyLinearVelocity = Vector3.new(fwd.X * 18, math.max(vel.Y, 26), fwd.Z * 18)
+				end
+			end
+		end
+
+		-- Sticky-Wall (an Waenden haften beim Halten von Space)
+		if State.StickyWallEnabled and not State.Fly and Env.CachedChar and Svc.UIS:IsKeyDown(Enum.KeyCode.Space) then
+			vaultParams.FilterDescendantsInstances = { Env.CachedChar }
+			local look = root.CFrame.LookVector
+			local wallHit = workspace:Raycast(root.Position, look * 2.6, vaultParams)
+			if wallHit then
+				local vel = root.AssemblyLinearVelocity
+				if vel.Y < 0 then
+					root.AssemblyLinearVelocity = Vector3.new(vel.X * 0.25, 0.5, vel.Z * 0.25)
+				end
+			end
+		end
+	end, 0.04, 0.016))
+
+	-- UI Integration (Player -> V61 Movement+)
+	local CatPlayer = CreateCategory("P", "Player")
+	local SubV61Move = CatPlayer:AddSubTab("P", "V61 Movement+")
+	local gMoveLeft = SubV61Move:AddGroupbox("Left", "P", "Dash, Double-Jump & Glide")
+	gMoveLeft:Toggle("Dash / Sprint-Burst [Shift+Q]", false, function(s)
+		State.DashEnabled = s
+	end, { Gear = true, Info = "Kurzer Richtungs-Boost per Shift+Q oder Button." })
+	gMoveLeft:Slider("Dash Staerke", 25, 220, 95, "", function(v)
+		State.DashStrength = v
+	end)
+	gMoveLeft:Slider("Dash Cooldown", 0.2, 5.0, 1.2, "s", function(v)
+		State.DashCooldown = v
+	end, 1)
+	gMoveLeft:FullButton("Dash jetzt ausloesen", triggerDash)
+	gMoveLeft:Toggle("Double-Jump (Air-Jumps)", false, function(s)
+		State.DoubleJumpEnabled = s
+	end, { Gear = true, Info = "Begrenzte Luftspruenge mit Reset bei Landung." })
+	gMoveLeft:Slider("Max Air-Jumps", 1, 5, 1, "", function(v)
+		State.DoubleJumpMaxAirJumps = v
+	end)
+	gMoveLeft:Slider("Double-Jump Power", 25, 140, 55, "", function(v)
+		State.DoubleJumpPower = v
+	end)
+	gMoveLeft:Toggle("Glide / Slow-Fall", false, function(s)
+		State.GlideEnabled = s
+	end, { Gear = true })
+	gMoveLeft:Slider("Max Fallgeschwindigkeit", 2, 45, 14, " st/s", function(v)
+		State.GlideMaxFallSpeed = v
+	end)
+
+	local gMoveRight = SubV61Move:AddGroupbox("Right", "S", "Vault, Moon-Gravity, Swim & Sticky-Wall")
+	gMoveRight:Toggle("Vault / Auto-Climb (niedrige Waende)", false, function(s)
+		State.AutoVaultEnabled = s
+	end, { Gear = true })
+	gMoveRight:Slider("Auto-Vault Max Hoehe", 2.0, 8.0, 4.5, " st", function(v)
+		State.AutoVaultMaxHeight = v
+	end, 1)
+	gMoveRight:Toggle("Moon-Gravity (Gravitations-Multiplikator)", false, function(s)
+		State.MoonGravityEnabled = s
+		applyMoonGravity()
+	end, { Gear = true })
+	gMoveRight:Slider("Gravitations-Multiplikator", 0.1, 2.0, 0.45, "x", function(v)
+		State.GravityMultiplier = v
+		if State.MoonGravityEnabled then
+			applyMoonGravity()
+		end
+	end, 2)
+	gMoveRight:Toggle("Swim-Boost", false, function(s)
+		State.SwimBoostEnabled = s
+	end, { Gear = true })
+	gMoveRight:Slider("Swim-Boost Tempo", 16, 150, 48, "", function(v)
+		State.SwimBoostSpeed = v
+	end)
+	gMoveRight:Toggle("Sticky-Wall [Space halten]", false, function(s)
+		State.StickyWallEnabled = s
+	end, { Gear = true, Info = "Haftet an Waenden, waehrend du Leertaste haeltst." })
+
+	Env.RegisterCleanup("V61Movement", function()
+		if State.MoonGravityEnabled or Env.GravityTouched then
+			workspace.Gravity = Env.OrigLighting.Gravity or 196.2
+			Env.GravityTouched = false
+		end
+	end)
+end
+
+-- ============================================================================
+-- GamePro V61 // features/v61_protection.lua
+-- (Anti-AFK, Anti-Kick Monitor, Exploiter-Erkennung, Ban-Wave-Warnung,
+--  Rate-Limit-Detection, Anti-AutoMod, Server-Health-Monitor, Anti-FF-Bypass)
+-- ============================================================================
+__BUNDLE_MODULES["features/v61_protection"] = function(GP: GameProContext)
+	local Svc, player, Env, Colors, State, UI, Runtime, TrackConn =
+		GP.Svc, GP.player, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime, GP.TrackConn
+	local corner, stroke, Notify, CreateCategory = GP.corner, GP.stroke, GP.Notify, GP.CreateCategory
+
+	-- 1. Anti-AFK
+	local virtualUser = nil
+	pcall(function()
+		virtualUser = game:GetService("VirtualUser")
+	end)
+	TrackConn(player.Idled:Connect(function()
+		if not State.Running or not State.AntiAFK then
+			return
+		end
+		if virtualUser then
+			pcall(function()
+				virtualUser:CaptureController()
+				virtualUser:ClickButton2(Vector2.new(0, 0))
+			end)
+		end
+		Runtime.Log("INFO", "[Anti-AFK] Inaktivitaets-Kick abgefangen.")
+	end))
+
+	-- 2. Anti-Kick Logging (GuiService ErrorMessageChanged)
+	pcall(function()
+		local guiSvc = game:GetService("GuiService")
+		TrackConn(guiSvc.ErrorMessageChanged:Connect(function()
+			if not State.Running or not State.AntiKickMonitor then
+				return
+			end
+			local msg = guiSvc:GetErrorMessage()
+			if type(msg) == "string" and #msg > 0 then
+				Runtime.Log("WARN", "[Anti-Kick Monitor] Server-Fehler/Kick erkannt: " .. msg)
+				if Env.ReportDetection then
+					Env.ReportDetection("AntiKickMonitor", {
+						Method = "GuiService ErrorPrompt",
+						Trigger = msg:sub(1, 90),
+						Attacker = "Server",
+						Severity = "Critical",
+						Action = "Logged & Snapshot",
+					})
+				end
+			end
+		end))
+	end)
+
+	-- 3. Ban-Wave-Warnung (Cluster von schnellen PlayerRemoving-Events)
+	local leaveTimes: { number } = {}
+	TrackConn(Svc.Players.PlayerRemoving:Connect(function(plr)
+		if not State.Running or not State.BanWaveMonitor or plr == player then
+			return
+		end
+		local now = os.clock()
+		table.insert(leaveTimes, now)
+		local win = math.clamp(State.BanWaveWindowSec or 10, 3, 60)
+		while leaveTimes[1] and (now - leaveTimes[1]) > win do
+			table.remove(leaveTimes, 1)
+		end
+		local thresh = math.clamp(math.floor(State.BanWaveKickCount or 4), 2, 20)
+		if #leaveTimes >= thresh then
+			table.clear(leaveTimes)
+			Notify("Ban-Wave Warnung", string.format("%d Spieler in %ds verschwunden! Vorsicht geboten.", thresh, win), "Alert")
+			Runtime.Log("WARN", string.format("[BanWaveMonitor] %d departures in %ds.", thresh, win))
+		end
+	end))
+
+	-- 4. Anti-AutoMod (Chat-Trigger Filter Check)
+	local AUTO_MOD_TRIGGERS = { "hack", "exploit", "cheat", "aimbot", "esp", "script", "executor", "inject", "synapse" }
+	function Env.CheckAutoModText(text: string): (boolean, string?)
+		local lower = string.lower(tostring(text or ""))
+		for _, w in ipairs(AUTO_MOD_TRIGGERS) do
+			if string.find(lower, w, 1, true) then
+				return true, w
+			end
+		end
+		return false, nil
+	end
+
+	-- 5. Server-Health-Monitor HUD
+	local srvHud = Instance.new("Frame", UI.masterRoot)
+	srvHud.Name = "V61ServerHealthHUD"
+	srvHud.Size = UDim2.fromOffset(220, 62)
+	srvHud.Position = UDim2.new(1, -240, 0, 118)
+	srvHud.BackgroundColor3 = Colors.WindowBg
+	srvHud.BackgroundTransparency = 0.12
+	Env.SetHUDElementVisible(srvHud, false)
+	corner(srvHud, 6)
+	stroke(srvHud, Colors.Stroke, 1)
+	local srvLbl = Instance.new("TextLabel", srvHud)
+	srvLbl.Size = UDim2.new(1, -14, 1, -8)
+	srvLbl.Position = UDim2.new(0, 7, 0, 4)
+	srvLbl.BackgroundTransparency = 1
+	srvLbl.Font = Enum.Font.Code
+	srvLbl.TextSize = 10
+	srvLbl.TextColor3 = Colors.TextMain
+	srvLbl.TextXAlignment = Enum.TextXAlignment.Left
+	srvLbl.TextWrapped = true
+	srvHud.InputBegan:Connect(function(i)
+		GP.DragController.StartOverlay(i, srvHud)
+	end)
+
+	-- Heartbeat for Exploiter-Erkennung, Rate-Limit-Detection, Server-Health & Anti-FF-Bypass
+	local prevPlrPos: { [number]: { pos: Vector3, t: number } } = {}
+	local exploiterWarned: { [number]: number } = {}
+	local lastPingSample = 60
+	local lastRootPos: Vector3? = nil
+	local rollbackCount = 0
+	local rollbackWindowStart = os.clock()
+
+	TrackConn(Env.OnHeartbeat("V61Protection", function(dt)
+		if not State.Running then
+			return
+		end
+		local now = os.clock()
+
+		-- Exploiter-Erkennung (andere Spieler)
+		if State.ExploiterDetector then
+			local spdLimit = State.ExploiterSpeedThreshold or 85
+			local tpLimit = State.ExploiterTPThreshold or 65
+			for _, plr in ipairs(Svc.Players:GetPlayers()) do
+				if plr ~= player and plr.Character then
+					local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
+					local hum = plr.Character:FindFirstChildOfClass("Humanoid")
+					if hrp and hrp:IsA("BasePart") and hum and hum.Health > 0 and not hum.SeatPart then
+						local uid = plr.UserId
+						local prev = prevPlrPos[uid]
+						local curPos = hrp.Position
+						if prev then
+							local elapsed = math.max(now - prev.t, 0.05)
+							local delta = (curPos - prev.pos).Magnitude
+							local horizSpeed = Vector3.new(curPos.X - prev.pos.X, 0, curPos.Z - prev.pos.Z).Magnitude / elapsed
+							local flagged = nil
+							if delta >= tpLimit and elapsed < 0.6 then
+								flagged = string.format("Teleport-Sprung (%.0f st)", delta)
+							elseif horizSpeed >= spdLimit then
+								flagged = string.format("Speed-Anomalie (%.0f st/s)", horizSpeed)
+							end
+							if flagged and (not exploiterWarned[uid] or (now - exploiterWarned[uid]) > 15) then
+								exploiterWarned[uid] = now
+								Notify("Exploiter-Erkennung", plr.DisplayName .. ": " .. flagged, "Warn")
+								Runtime.Log("DETECT", "[ExploiterDetector] " .. plr.DisplayName .. " -> " .. flagged)
+							end
+						end
+						prevPlrPos[uid] = { pos = curPos, t = now }
+					end
+				end
+			end
+		end
+
+		-- Rate-Limit / Rubberband Detection
+		if State.RateLimitDetector and Env.CachedRoot and Env.CachedRoot.Parent then
+			local cur = Env.CachedRoot.Position
+			if lastRootPos and (now - (Env.LastUserTeleportTime or 0)) > 1.5 then
+				local jump = (cur - lastRootPos).Magnitude
+				if jump > 12 and Env.CachedRoot.AssemblyLinearVelocity.Magnitude < 10 then
+					rollbackCount += 1
+				end
+			end
+			lastRootPos = cur
+			if (now - rollbackWindowStart) >= 5 then
+				if rollbackCount >= 3 then
+					Notify("Rate-Limit Monitor", string.format("%d Server-Rollbacks in 5s erkannt (Throttle/Reject).", rollbackCount), "Warn")
+				end
+				rollbackCount = 0
+				rollbackWindowStart = now
+			end
+		end
+
+		-- Server-Health-Monitor
+		if State.ServerHealthMonitor then
+			local ping = Env.GetLivePingMs and Env.GetLivePingMs() or 60
+			local spike = ping - lastPingSample
+			lastPingSample = ping
+			local physFps = math.floor(workspace:GetRealPhysicsFPS() + 0.5)
+			local healthStr = if ping > 280 or physFps < 30 then "UNSTABLE" elseif ping > 150 or physFps < 50 then "DEGRADED" else "STABLE"
+			if spike > 120 then
+				Runtime.Log("WARN", string.format("[ServerHealth] Ping-Spike +%.0fms (aktuell %.0fms)", spike, ping))
+			end
+			srvLbl.Text = string.format("SERVER: %s\nPing: %.0f ms | Tick: %d Hz\nClients: %d", healthStr, ping, physFps, #Svc.Players:GetPlayers())
+			srvLbl.TextColor3 = if healthStr == "UNSTABLE" then Colors.Danger elseif healthStr == "DEGRADED" then Colors.Warning else Colors.Success
+			Env.SetHUDElementVisible(srvHud, State.ServerHealthHUD == true)
+		else
+			Env.SetHUDElementVisible(srvHud, false)
+		end
+
+		-- Anti-ForceField-Bypass (lokale FF-Entfernung)
+		if State.AntiForceFieldBypass and Env.CachedChar then
+			for _, ch in ipairs(Env.CachedChar:GetChildren()) do
+				if ch:IsA("ForceField") then
+					pcall(function()
+						ch:Destroy()
+					end)
+				end
+			end
+		end
+	end, 0.35, 0.20))
+
+	-- UI Integration (Schutz -> V61 Schutz+)
+	local CatProt = CreateCategory("B", "Schutz")
+	local SubV61Prot = CatProt:AddSubTab("B", "V61 Schutz+")
+	local gProtL = SubV61Prot:AddGroupbox("Left", "B", "Anti-AFK, Anti-Kick, Ban-Wave & AutoMod")
+	gProtL:Toggle("Anti-AFK (Idle-Kick verhindern)", false, function(s)
+		State.AntiAFK = s
+	end, { Gear = false, KeepOnDisarm = true })
+	gProtL:Toggle("Anti-Kick Monitor (Logging & Alert)", false, function(s)
+		State.AntiKickMonitor = s
+	end, { Gear = false, KeepOnDisarm = true })
+	gProtL:Toggle("Ban-Wave-Warnung (Cluster-Erkennung)", false, function(s)
+		State.BanWaveMonitor = s
+	end, { Gear = false })
+	gProtL:Slider("Ban-Wave Schwellwert (Spieler)", 2, 15, 4, "", function(v)
+		State.BanWaveKickCount = v
+	end)
+	gProtL:Slider("Ban-Wave Zeitfenster", 3, 60, 10, "s", function(v)
+		State.BanWaveWindowSec = v
+	end)
+	gProtL:Toggle("Anti-AutoMod (Chat-Trigger Schutz)", false, function(s)
+		State.AntiAutoMod = s
+	end, { Gear = false, Info = "Prueft Nachrichten lokal auf bekannte Moderations-Trigger." })
+
+	local gProtR = SubV61Prot:AddGroupbox("Right", "I", "Exploiter, Rate-Limit, Server-Health & FF-Bypass")
+	gProtR:Toggle("Exploiter-Erkennung (Andere Spieler)", false, function(s)
+		State.ExploiterDetector = s
+	end, { Gear = false })
+	gProtR:Slider("Exploiter Speed-Schwelle", 40, 250, 85, " st/s", function(v)
+		State.ExploiterSpeedThreshold = v
+	end)
+	gProtR:Slider("Exploiter TP-Schwelle", 25, 200, 65, " st", function(v)
+		State.ExploiterTPThreshold = v
+	end)
+	gProtR:Toggle("Rate-Limit / Rollback Detection", false, function(s)
+		State.RateLimitDetector = s
+	end, { Gear = false })
+	gProtR:Toggle("Server-Health-Monitor", false, function(s)
+		State.ServerHealthMonitor = s
+	end, { Gear = false })
+	gProtR:Toggle("Server-Health HUD anzeigen", false, function(s)
+		State.ServerHealthHUD = s
+		Env.SetHUDElementVisible(srvHud, s and State.ServerHealthMonitor)
+	end, { Gear = false })
+	gProtR:Toggle("Anti-ForceField-Bypass (lokal)", false, function(s)
+		State.AntiForceFieldBypass = s
+	end, { Gear = false })
+
+	Env.RegisterCleanup("V61Protection", function()
+		if srvHud and srvHud.Parent then
+			srvHud:Destroy()
+		end
+	end)
+end
+
+-- ============================================================================
+-- GamePro V61 // features/v61_qol_perf.lua
+-- (Multi-Presets, Keybind-Konflikte, Colorblind-Modi, Kompakt/Dock-Modus,
+--  Globale Tooltips, Auto-Backup-Intervall, Diff-Viewer, Templates/URL-Share,
+--  Search-History-Persistenz, Statistik-Overlay, Adaptive ESP, Priority Rendering,
+--  LRU Entity-Cache & Batched Property-Writes)
+-- ============================================================================
+__BUNDLE_MODULES["features/v61_qol_perf"] = function(GP: GameProContext)
+	local Svc, Exec, Env, Colors, State, UI, Runtime, TrackConn =
+		GP.Svc, GP.Exec, GP.Env, GP.Colors, GP.State, GP.UI, GP.Runtime, GP.TrackConn
+	local corner, stroke, Notify, CreateCategory, ApplyAccent =
+		GP.corner, GP.stroke, GP.Notify, GP.CreateCategory, GP.ApplyAccent
+	local camera = GP.camera
+	GP.OnCameraChanged(function(c)
+		camera = c
+	end)
+
+	-- 1. Adaptive FPS-based ESP Throttling
+	local smoothFps = 60
+	function Env.GetAdaptiveESPIntervalMs(dt: number): number
+		if Runtime.Finite(dt) and dt > 0.0005 then
+			local instFps = math.clamp(1 / dt, 5, 240)
+			smoothFps = smoothFps * 0.9 + instFps * 0.1
+		end
+		if smoothFps >= 55 then
+			return 1
+		elseif smoothFps >= 40 then
+			return 16
+		elseif smoothFps >= 25 then
+			return 33
+		else
+			return 65
+		end
+	end
+
+	-- 2. Priority-based Entity Rendering (sortiert nach Distanz, kappt auf Max)
+	function Env.FilterPriorityEntities(entities: { any }, maxCount: number): { any }
+		if not camera or #entities <= maxCount then
+			return entities
+		end
+		local origin = camera.CFrame.Position
+		local scored = {}
+		for _, ent in ipairs(entities) do
+			local hrp = ent.Char and ent.Char:FindFirstChild("HumanoidRootPart")
+			local d = (hrp and hrp:IsA("BasePart")) and (hrp.Position - origin).Magnitude or 99999
+			table.insert(scored, { ent = ent, d = d })
+		end
+		table.sort(scored, function(a, b)
+			return a.d < b.d
+		end)
+		local out = {}
+		for i = 1, math.min(maxCount, #scored) do
+			out[i] = scored[i].ent
+		end
+		return out
+	end
+
+	-- 3. Memory-Aware LRU Entity Cache
+	local lruData: { [string]: any } = {}
+	local lruOrder: { string } = {}
+	local LRU_CAP = 48
+	Env.LRUEntityCache = {
+		Get = function(key: string)
+			local val = lruData[key]
+			if val ~= nil then
+				local idx = table.find(lruOrder, key)
+				if idx then
+					table.remove(lruOrder, idx)
+				end
+				table.insert(lruOrder, key)
+			end
+			return val
+		end,
+		Set = function(key: string, val: any)
+			if lruData[key] == nil then
+				while #lruOrder >= LRU_CAP do
+					local oldest = table.remove(lruOrder, 1)
+					if oldest then
+						lruData[oldest] = nil
+					end
+				end
+			else
+				local idx = table.find(lruOrder, key)
+				if idx then
+					table.remove(lruOrder, idx)
+				end
+			end
+			lruData[key] = val
+			table.insert(lruOrder, key)
+		end,
+		Size = function(): number
+			return #lruOrder
+		end,
+		Clear = function()
+			table.clear(lruData)
+			table.clear(lruOrder)
+		end,
+	}
+
+	-- 4. Batched Humanoid Property-Writes (1x pro Frame)
+	local pendingHumWrites: { [string]: any } = {}
+	function Env.QueueHumanoidWrite(prop: string, value: any)
+		if not State.BatchedPropertyWrites then
+			local h = Env.CachedHum
+			if h and h.Parent then
+				pcall(function()
+					(h :: any)[prop] = value
+				end)
+			end
+			return
+		end
+		pendingHumWrites[prop] = value
+	end
+	function Env.FlushHumanoidWrites()
+		if next(pendingHumWrites) == nil then
+			return
+		end
+		local h = Env.CachedHum
+		if h and h.Parent then
+			for prop, val in pairs(pendingHumWrites) do
+				pcall(function()
+					if (h :: any)[prop] ~= val then
+						(h :: any)[prop] = val
+					end
+				end)
+			end
+		end
+		table.clear(pendingHumWrites)
+	end
+
+	-- 5. Keybind-Konflikt-Erkennung
+	function Env.ScanKeybindConflicts(): { string }
+		local byBind: { [string]: { string } } = {}
+		for _, item in ipairs(Env.CustomKeybinds) do
+			if item.Key then
+				local k = Runtime.BindingName(item.Key, item.Modifier)
+				byBind[k] = byBind[k] or {}
+				table.insert(byBind[k], tostring(item.Label or "Toggle"))
+			end
+		end
+		for _, item in ipairs(Env.ExtraBindsList) do
+			if item.Key then
+				local k = Runtime.BindingName(item.Key, item.Modifier)
+				byBind[k] = byBind[k] or {}
+				table.insert(byBind[k], tostring(item.Name or "Action"))
+			end
+		end
+		local conflicts = {}
+		for bind, names in pairs(byBind) do
+			if #names > 1 then
+				table.insert(conflicts, string.format("[%s] -> %s", bind, table.concat(names, " & ")))
+			end
+		end
+		return conflicts
+	end
+
+	-- 6. Colorblind-Modi (Deuteranopia / Protanopia / Tritanopia)
+	local COLORBLIND_PALETTES = {
+		Deuteranopia = {
+			Accent = Color3.fromRGB(0, 114, 178),
+			Health = Color3.fromRGB(86, 180, 233),
+			Danger = Color3.fromRGB(213, 94, 0),
+			Warn = Color3.fromRGB(240, 228, 66),
+		},
+		Protanopia = {
+			Accent = Color3.fromRGB(0, 158, 115),
+			Health = Color3.fromRGB(86, 180, 233),
+			Danger = Color3.fromRGB(230, 159, 0),
+			Warn = Color3.fromRGB(240, 228, 66),
+		},
+		Tritanopia = {
+			Accent = Color3.fromRGB(204, 121, 167),
+			Health = Color3.fromRGB(0, 158, 115),
+			Danger = Color3.fromRGB(213, 94, 0),
+			Warn = Color3.fromRGB(230, 159, 0),
+		},
+	}
+	local function applyColorblindMode(mode: string)
+		State.ColorblindMode = mode
+		local pal = COLORBLIND_PALETTES[mode]
+		if not pal then
+			ApplyAccent(Color3.fromRGB(105, 160, 255))
+			State.ColHealth = Color3.fromRGB(95, 235, 75)
+			State.ArrowColClose = Color3.fromRGB(245, 65, 65)
+			State.ArrowColMid = Color3.fromRGB(245, 185, 55)
+			State.ArrowColFar = Color3.fromRGB(85, 225, 105)
+			Notify("Colorblind", "Standard-Farbpalette wiederhergestellt.", "Info")
+			return
+		end
+		ApplyAccent(pal.Accent)
+		State.ColHealth = pal.Health
+		State.ArrowColClose = pal.Danger
+		State.ArrowColMid = pal.Warn
+		State.ArrowColFar = pal.Health
+		Notify("Colorblind", "Farbpalette aktiv: " .. mode, "Success")
+	end
+
+	-- 7. Kompakt-Modus / Dockable Panel
+	local function applyCompactDock(enabled: boolean)
+		State.CompactDockMode = enabled
+		if not UI.mainContainer or not UI.mainContainer.Parent then
+			return
+		end
+		if not enabled then
+			UI.mainContainer.AnchorPoint = Vector2.new(0.5, 0.5)
+			UI.mainContainer.Position = UDim2.fromScale(0.5, 0.5)
+			UI.mainContainer.Size = UDim2.fromOffset(GP.Layout.WindowWidth, GP.Layout.WindowHeight)
+			return
+		end
+		local side = State.CompactDockSide or "Top-Right"
+		UI.mainContainer.Size = UDim2.fromOffset(640, 440)
+		if side == "Left" then
+			UI.mainContainer.AnchorPoint = Vector2.new(0, 0.5)
+			UI.mainContainer.Position = UDim2.new(0, 14, 0.5, 0)
+		elseif side == "Right" then
+			UI.mainContainer.AnchorPoint = Vector2.new(1, 0.5)
+			UI.mainContainer.Position = UDim2.new(1, -14, 0.5, 0)
+		else
+			UI.mainContainer.AnchorPoint = Vector2.new(1, 0)
+			UI.mainContainer.Position = UDim2.new(1, -14, 0, 14)
+		end
+	end
+
+	-- 8. Globales Tooltip-System für alle Widgets
+	local hookedTooltips: { [GuiObject]: boolean } = setmetatable({}, { __mode = "k" })
+	local function attachGlobalTooltips()
+		if not UI.gui then
+			return
+		end
+		for _, d in ipairs(UI.gui:GetDescendants()) do
+			if (d:IsA("TextButton") or d:IsA("Frame")) and not hookedTooltips[d] and d.Name == "ToggleTitle" then
+				hookedTooltips[d] = true
+				local lbl = d:FindFirstChildOfClass("TextLabel")
+				if lbl then
+					local hoverGen = 0
+					d.MouseEnter:Connect(function()
+						if not State.GlobalTooltipsEnabled then
+							return
+						end
+						hoverGen += 1
+						local gen = hoverGen
+						task.delay(GP.CONSTANTS.TOOLTIP_DELAY or 0.4, function()
+							if gen ~= hoverGen or not State.Running or not State.GlobalTooltipsEnabled then
+								return
+							end
+							if UI.tooltip and UI.tooltip.Parent and lbl.Parent then
+								UI.tooltip.Text = lbl.Text .. " (Rechtsklick fuer Optionen/Keybind)"
+								local p = d.AbsolutePosition
+								UI.tooltip.Position = UDim2.fromOffset(p.X + 16, p.Y - 24)
+								UI.tooltip.Visible = true
+							end
+						end)
+					end)
+					d.MouseLeave:Connect(function()
+						hoverGen += 1
+						if UI.tooltip then
+							UI.tooltip.Visible = false
+						end
+					end)
+				end
+			end
+		end
+	end
+
+	-- 9. Search-History-Persistenz
+	if Exec.HasFS then
+		local settings = Exec.ReadSettings(Exec)
+		if settings and type(settings.SearchHistory) == "table" then
+			Env.SearchHistory = settings.SearchHistory
+		end
+	end
+	if UI.categorySearch then
+		UI.categorySearch.FocusLost:Connect(function(enter)
+			local q = UI.categorySearch.Text:match("^%s*(.-)%s*$")
+			if enter and q and #q >= 2 then
+				for i = #Env.SearchHistory, 1, -1 do
+					if Env.SearchHistory[i] == q then
+						table.remove(Env.SearchHistory, i)
+					end
+				end
+				table.insert(Env.SearchHistory, 1, q)
+				while #Env.SearchHistory > 15 do
+					table.remove(Env.SearchHistory)
+				end
+				if Exec.HasFS then
+					Exec.UpdateSettings(Exec, { SearchHistory = Env.SearchHistory })
+				end
+			end
+		end)
+	end
+
+	-- 10. Multi-Presets & Profile-Diff-Viewer & URL Sharing
+	Env.V61Presets = {}
+	local function savePresetSlot(slotName: string)
+		if not Env.ExportProfile then
+			Notify("Presets", "ExportProfile nicht verfuegbar.", "Warn")
+			return
+		end
+		local ok, raw = pcall(Env.ExportProfile)
+		if ok and type(raw) == "string" then
+			Env.V61Presets[slotName] = raw
+			if Exec.HasFS then
+				Exec.SaveFile(Exec.ProfilesFolder .. "/preset_" .. slotName:gsub("%W+", "_") .. ".json", raw)
+			end
+			Notify("Presets", "Preset '" .. slotName .. "' gespeichert.", "Success")
+		end
+	end
+	local function loadPresetSlot(slotName: string)
+		local raw = Env.V61Presets[slotName]
+		if not raw and Exec.HasFS then
+			local data, st = Exec.LoadFile(Exec.ProfilesFolder .. "/preset_" .. slotName:gsub("%W+", "_") .. ".json")
+			if st == "OK" then
+				raw = data
+			end
+		end
+		if raw and Env.ImportProfile then
+			local ok = pcall(Env.ImportProfile, raw)
+			Notify("Presets", ok and ("Preset '" .. slotName .. "' geladen.") or "Fehler beim Laden.", ok and "Success" or "Warn")
+		else
+			Notify("Presets", "Kein Preset fuer Slot '" .. slotName .. "' gefunden.", "Warn")
+		end
+	end
+
+	local function buildProfileDiff(slotName: string): string
+		local savedRaw = Env.V61Presets[slotName]
+		if not savedRaw and Exec.HasFS then
+			local data, st = Exec.LoadFile(Exec.ProfilesFolder .. "/preset_" .. slotName:gsub("%W+", "_") .. ".json")
+			if st == "OK" then
+				savedRaw = data
+			end
+		end
+		if not savedRaw or not Env.ExportProfile then
+			return "Kein gespeichertes Preset '" .. slotName .. "' zum Vergleichen gefunden."
+		end
+		local okCur, curRaw = pcall(Env.ExportProfile)
+		if not okCur then
+			return "Aktuelles Profil konnte nicht exportiert werden."
+		end
+		local okA, a = pcall(Svc.Http.JSONDecode, Svc.Http, savedRaw)
+		local okB, b = pcall(Svc.Http.JSONDecode, Svc.Http, curRaw)
+		if not okA or not okB or type(a) ~= "table" or type(b) ~= "table" then
+			return "JSON-Vergleich fehlgeschlagen."
+		end
+		local diffs = {}
+		for _, sec in ipairs({ "Toggles", "Sliders", "Dropdowns" }) do
+			local sa = type(a[sec]) == "table" and a[sec] or {}
+			local sb = type(b[sec]) == "table" and b[sec] or {}
+			for k, v in pairs(sb) do
+				if sa[k] ~= v then
+					table.insert(diffs, string.format("[%s] %s: %s -> %s", sec, tostring(k), tostring(sa[k]), tostring(v)))
+				end
+			end
+		end
+		if #diffs == 0 then
+			return "Keine Unterschiede zwischen aktuellem Stand und Preset '" .. slotName .. "'."
+		end
+		return string.format("%d Aenderungen gefunden:\n%s", #diffs, table.concat(diffs, "\n"))
+	end
+
+	-- 11. Statistik-Overlay HUD (Playtime, Kills, Deaths, Respawns, Alerts, FPS, Ping)
+	local statsHud = Instance.new("Frame", UI.masterRoot)
+	statsHud.Name = "V61StatsOverlay"
+	statsHud.Size = UDim2.fromOffset(235, 86)
+	statsHud.Position = UDim2.new(0, 24, 0, 250)
+	statsHud.BackgroundColor3 = Colors.WindowBg
+	statsHud.BackgroundTransparency = 0.12
+	Env.SetHUDElementVisible(statsHud, false)
+	corner(statsHud, 6)
+	stroke(statsHud, Colors.Stroke, 1)
+	local statsLbl = Instance.new("TextLabel", statsHud)
+	statsLbl.Size = UDim2.new(1, -14, 1, -8)
+	statsLbl.Position = UDim2.new(0, 7, 0, 4)
+	statsLbl.BackgroundTransparency = 1
+	statsLbl.Font = Enum.Font.Code
+	statsLbl.TextSize = 10
+	statsLbl.TextColor3 = Colors.TextMain
+	statsLbl.TextXAlignment = Enum.TextXAlignment.Left
+	statsLbl.TextWrapped = true
+	statsHud.InputBegan:Connect(function(i)
+		GP.DragController.StartOverlay(i, statsHud)
+	end)
+
+	local backupClock = 0
+	TrackConn(Env.OnHeartbeat("V61QoLPerf", function(dt)
+		if not State.Running then
+			return
+		end
+		Env.FlushHumanoidWrites()
+
+		-- Auto-Backup-Intervall
+		local intMin = State.AutoBackupIntervalMin or 0
+		if intMin > 0 then
+			backupClock += dt
+			if backupClock >= intMin * 60 then
+				backupClock = 0
+				if Env.ExportProfile and Exec.HasFS then
+					local ok, snap = pcall(Env.ExportProfile)
+					if ok and type(snap) == "string" then
+						Exec.SaveFile(Exec.BackupsFolder .. "/auto_backup_" .. os.date("%H%M%S") .. ".json", snap)
+						Runtime.Log("INFO", "[Auto-Backup] Profil-Backup erstellt.")
+					end
+				end
+			end
+		else
+			backupClock = 0
+		end
+
+		-- Statistik-Overlay Update
+		if State.ShowStatsOverlay and not Env.IsHUDHidden() then
+			local s = Env.Session or { start = os.clock(), respawns = 0, alerts = 0 }
+			local playSec = math.max(0, math.floor(os.clock() - (s.start or os.clock())))
+			local mm, ss = math.floor(playSec / 60), playSec % 60
+			local ping = Env.GetLivePingMs and math.floor(Env.GetLivePingMs() + 0.5) or 0
+			statsLbl.Text = string.format(
+				"GAMEPRO V61 STATS\nPlaytime: %02d:%02d | FPS: %.0f | Ping: %dms\nKills: %d | Deaths: %d | Respawns: %d\nAlerts: %d | LRU Cache: %d | SHA: %s",
+				mm,
+				ss,
+				smoothFps,
+				ping,
+				s.kills or 0,
+				s.deaths or 0,
+				s.respawns or 0,
+				s.alerts or 0,
+				Env.LRUEntityCache.Size(),
+				Runtime.SHA256Engine or "luau"
+			)
+			Env.SetHUDElementVisible(statsHud, true)
+		else
+			Env.SetHUDElementVisible(statsHud, false)
+		end
+	end, 0.5, 0.25))
+
+	-- UI Integration (Tools -> V61 QoL & Perf)
+	local CatTools = CreateCategory("S", "Tools")
+	local SubQoL = CatTools:AddSubTab("S", "V61 QoL & Perf")
+	local gQoL = SubQoL:AddGroupbox("Left", "S", "Presets, Diff, Sharing & Accessibility")
+	local activePresetSlot = "Legit"
+	gQoL:Dropdown("Preset-Slot", { "Legit", "VisualsOnly", "Movement", "TestSuite", "Custom1", "Custom2" }, 1, function(v)
+		activePresetSlot = v
+	end)
+	gQoL:ButtonRow({
+		{
+			Text = "Save Preset",
+			OnClick = function()
+				savePresetSlot(activePresetSlot)
+			end,
+		},
+		{
+			Text = "Load Preset",
+			OnClick = function()
+				loadPresetSlot(activePresetSlot)
+			end,
+		},
+	})
+	gQoL:FullButton("Profil-Diff anzeigen (Aktuell vs. Slot)", function()
+		Env.TryShowText("Profil-Diff: " .. activePresetSlot, buildProfileDiff(activePresetSlot))
+	end)
+	gQoL:FullButton("Export Share-URL (gamepro://profile/...)", function()
+		if Env.ExportProfile then
+			local ok, raw = pcall(Env.ExportProfile)
+			if ok and type(raw) == "string" then
+				local url = "gamepro://profile/v61/" .. Svc.Http:UrlEncode(raw)
+				Env.TryShowText("Profile Share-URL (Strg+A / Strg+C)", url)
+				Notify("Share-URL", "Profil-URL erzeugt.", "Success")
+			end
+		end
+	end)
+	gQoL:FullButton("Keybind-Konflikte pruefen", function()
+		local conflicts = Env.ScanKeybindConflicts()
+		if #conflicts == 0 then
+			Notify("Keybinds", "Keine Keybind-Konflikte gefunden!", "Success")
+		else
+			Env.TryShowText("Keybind-Konflikte (" .. #conflicts .. ")", table.concat(conflicts, "\n"))
+			Notify("Keybinds", #conflicts .. " Konflikt(e) gefunden!", "Warn")
+		end
+	end)
+	gQoL:Dropdown("Colorblind-Modus", { "Off", "Deuteranopia", "Protanopia", "Tritanopia" }, 1, applyColorblindMode)
+	gQoL:Toggle("Kompakt-Modus (Dockable Panel)", false, applyCompactDock, { Gear = false })
+	gQoL:Dropdown("Dock-Position", { "Top-Right", "Left", "Right" }, 1, function(val)
+		State.CompactDockSide = val
+		if State.CompactDockMode then
+			applyCompactDock(true)
+		end
+	end)
+	gQoL:Toggle("Globale Tooltips fuer alle Widgets", false, function(s)
+		State.GlobalTooltipsEnabled = s
+		if s then
+			attachGlobalTooltips()
+		end
+	end, { Gear = false })
+	gQoL:Slider("Auto-Backup-Intervall (0 = Aus)", 0, 60, 0, " min", function(v)
+		State.AutoBackupIntervalMin = v
+	end)
+	gQoL:Toggle("Statistik-Overlay HUD", false, function(s)
+		State.ShowStatsOverlay = s
+		Env.SetHUDElementVisible(statsHud, s)
+	end, { Gear = false })
+
+	local gPerf = SubQoL:AddGroupbox("Right", "I", "V61 Performance & Engine")
+	gPerf:Toggle("Adaptive ESP-Throttling (FPS-abhaengig)", false, function(s)
+		State.AdaptiveESPThrottle = s
+	end, { Gear = false, Info = "Passt ESP-Intervall dynamisch an Live-FPS an." })
+	gPerf:Toggle("Priority-basiertes Entity-Rendering", false, function(s)
+		State.PriorityESPRendering = s
+	end, { Gear = false, Info = "Rendert bei vielen Entities nur die naechsten Ziele." })
+	gPerf:Slider("Max Priority-Entities", 5, 60, 20, "", function(v)
+		State.PriorityESPMaxEntities = v
+	end)
+	gPerf:Toggle("Batched Humanoid Property-Writes", true, function(s)
+		State.BatchedPropertyWrites = s
+	end, { Gear = false, KeepOnDisarm = true })
+	gPerf:FullButton("LRU Entity-Cache leeren", function()
+		Env.LRUEntityCache.Clear()
+		Notify("Performance", "LRU Entity-Cache geleert.", "Info")
+	end)
+	gPerf:Dropdown("Checksum-Modus (Produktion: reject)", { "warn", "reject", "off" }, 1, function(val)
+		Exec.SetChecksumMode(val, true)
+		Notify("Integritaet", "VerifyChecksums -> " .. val .. " (Engine: " .. (Runtime.SHA256Engine or "luau") .. ")", "Info")
+	end)
+
+	Env.RegisterCleanup("V61QoLPerf", function()
+		Env.LRUEntityCache.Clear()
+		table.clear(pendingHumWrites)
+		if statsHud and statsHud.Parent then
+			statsHud:Destroy()
+		end
+	end)
+end
+
+-- ============================================================================
+-- GamePro V61 // features/v61_integration.lua
+-- (Optionaler Server-Adapter + ServerScript-Generator, Discord-Webhook Alerts,
+--  Screenshot-Capture bei Detection & Cross-Server-Lookup)
+-- ============================================================================
+__BUNDLE_MODULES["features/v61_integration"] = function(GP: GameProContext)
+	local Svc, player, Env, Colors, State, Runtime, CreateCategory, Notify =
+		GP.Svc, GP.player, GP.Env, GP.Colors, GP.State, GP.Runtime, GP.CreateCategory, GP.Notify
+
+	-- 1. Optionaler Server-Adapter (Client Bridge + ServerScript Template)
+	local SERVER_ADAPTER_TEMPLATE = [[-- GamePro V61 Optional Server Adapter (in ServerScriptService platzieren)
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Players = game:GetService("Players")
+
+local folder = ReplicatedStorage:FindFirstChild("GameProServerAdapter") or Instance.new("Folder")
+folder.Name = "GameProServerAdapter"
+folder.Parent = ReplicatedStorage
+
+local rf = folder:FindFirstChild("Action") or Instance.new("RemoteFunction")
+rf.Name = "Action"
+rf.Parent = folder
+
+local ALLOWED_IDS = { [game.CreatorId] = true } -- Weitere autorisierte UserIds hier eintragen
+
+rf.OnServerInvoke = function(plr, cmd, payload)
+	if not ALLOWED_IDS[plr.UserId] then
+		return { ok = false, reason = "unauthorized" }
+	end
+	if cmd == "ping" then
+		return { ok = true, serverTime = os.time(), players = #Players:GetPlayers() }
+	elseif cmd == "server_profile" then
+		return { ok = true, placeId = game.PlaceId, jobId = game.JobId, version = "61.0.0" }
+	end
+	return { ok = false, reason = "unknown_cmd" }
+end]]
+
+	function Env.InvokeServerAdapter(cmd: string, payload: any)
+		if not State.ServerAdapterEnabled then
+			return false, "adapter_disabled"
+		end
+		local rs = game:GetService("ReplicatedStorage")
+		local folder = rs:FindFirstChild(State.ServerAdapterName or "GameProServerAdapter")
+		local rf = folder and folder:FindFirstChild("Action")
+		if not rf or not rf:IsA("RemoteFunction") then
+			return false, "adapter_not_found"
+		end
+		local ok, res = pcall(function()
+			return rf:InvokeServer(cmd, payload)
+		end)
+		return ok, res
+	end
+
+	-- 2. Discord-Webhook Dispatcher (optional ueber Executor HTTP-Request)
+	local httpReqFn = nil
+	pcall(function()
+		local fe = getfenv(0)
+		local ge = (type(fe.getgenv) == "function") and fe.getgenv() or nil
+		local function pick(tbl)
+			if type(tbl) ~= "table" then
+				return nil
+			end
+			return tbl.request or tbl.http_request or (type(tbl.syn) == "table" and tbl.syn.request) or (type(tbl.http) == "table" and tbl.http.request)
+		end
+		httpReqFn = pick(ge) or pick(fe)
+	end)
+
+	local lastWebhookAt = 0
+	function Env.SendDiscordAlert(title: string, desc: string, severity: string)
+		if not State.DiscordWebhookEnabled or type(State.DiscordWebhookUrl) ~= "string" or not State.DiscordWebhookUrl:match("^https://") then
+			return false, "webhook_unconfigured"
+		end
+		if (os.clock() - lastWebhookAt) < 4 then
+			return false, "cooldown"
+		end
+		if type(httpReqFn) ~= "function" then
+			Runtime.Log("WARN", "[DiscordWebhook] Keine HTTP-Request-Funktion in dieser Umgebung verfuegbar.")
+			return false, "no_http"
+		end
+		lastWebhookAt = os.clock()
+		local colorInt = if severity == "Critical" then 15746887 elseif severity == "High" then 15158332 elseif severity == "Medium" then 16098851 else 6922495
+		local body = Svc.Http:JSONEncode({
+			username = "GamePro V61 Guard",
+			embeds = {
+				{
+					title = tostring(title),
+					description = tostring(desc),
+					color = colorInt,
+					footer = { text = string.format("Place %d | %s", game.PlaceId, os.date("%H:%M:%S")) },
+				},
+			},
+		})
+		local ok, res = pcall(httpReqFn, {
+			Url = State.DiscordWebhookUrl,
+			Method = "POST",
+			Headers = { ["Content-Type"] = "application/json" },
+			Body = body,
+		})
+		return ok, res
+	end
+
+	-- 3. Screenshot-Capture bei Detection
+	function Env.CaptureDetectionEvidence(reason: string)
+		if not State.ScreenshotOnDetection then
+			return false
+		end
+		local captured = false
+		pcall(function()
+			local cs = game:GetService("CaptureService")
+			if cs and type((cs :: any).CaptureScreenshot) == "function" then
+				(cs :: any):CaptureScreenshot(function() end)
+				captured = true
+			end
+		end)
+		Runtime.Log("INFO", string.format("[Evidence] Detection-Snapshot (%s) | CaptureService=%s", tostring(reason), tostring(captured)))
+		return captured
+	end
+
+	-- Hook into Env.ReportDetection for Webhook & Screenshot triggers
+	if type(Env.ReportDetection) == "function" then
+		local origReport = Env.ReportDetection
+		Env.ReportDetection = function(detType, details)
+			origReport(detType, details)
+			local sev = (type(details) == "table" and details.Severity) or "Medium"
+			local sevRank = { Low = 1, Medium = 2, High = 3, Critical = 4 }
+			local minRank = sevRank[State.DiscordWebhookMinSeverity or "High"] or 3
+			if (sevRank[sev] or 2) >= minRank then
+				local msg = string.format(
+					"Type: %s | Method: %s | Attacker: %s",
+					tostring(detType),
+					tostring(type(details) == "table" and details.Method or "Unknown"),
+					tostring(type(details) == "table" and details.Attacker or "Unknown")
+				)
+				if State.DiscordWebhookEnabled then
+					task.spawn(Env.SendDiscordAlert, "Anti-Troll Alert (" .. sev .. ")", msg, sev)
+				end
+				if State.ScreenshotOnDetection then
+					Env.CaptureDetectionEvidence(tostring(detType))
+				end
+			end
+		end
+	end
+
+	-- 4. Cross-Server / Public Profile Lookup (Opt-In)
+	local function lookupPlayerProfile(userIdOrName: string)
+		local q = tostring(userIdOrName or ""):match("^%s*(.-)%s*$")
+		if q == "" then
+			Notify("Lookup", "Bitte UserId oder Username eingeben.", "Warn")
+			return
+		end
+		task.spawn(function()
+			local uid = tonumber(q)
+			if not uid then
+				local okId, resolved = pcall(function()
+					return Svc.Players:GetUserIdFromNameAsync(q)
+				end)
+				if okId and type(resolved) == "number" then
+					uid = resolved
+				end
+			end
+			if not uid then
+				Notify("Lookup", "Spieler nicht gefunden: " .. q, "Warn")
+				return
+			end
+			local okName, uname = pcall(function()
+				return Svc.Players:GetNameFromUserIdAsync(uid)
+			end)
+			local inServer = Svc.Players:GetPlayerByUserId(uid)
+			local lines = {
+				"UserId: " .. tostring(uid),
+				"Username: " .. (okName and tostring(uname) or "unbekannt"),
+				"Im aktuellen Server: " .. (inServer and ("Ja (" .. inServer.DisplayName .. ")") or "Nein"),
+			}
+			if inServer then
+				table.insert(lines, "AccountAge: " .. tostring(inServer.AccountAge) .. " Tage")
+				table.insert(lines, "Membership: " .. tostring(inServer.MembershipType.Name))
+			end
+			if State.ServerAdapterEnabled then
+				local okS, res = Env.InvokeServerAdapter("server_profile", { userId = uid })
+				table.insert(lines, "Server-Adapter: " .. (okS and Svc.Http:JSONEncode(res) or tostring(res)))
+			end
+			Env.TryShowText("Cross-Server Profile Lookup", table.concat(lines, "\n"))
+		end)
+	end
+
+	-- UI Integration (Tools -> V61 Integration)
+	local CatTools = CreateCategory("S", "Tools")
+	local SubInt = CatTools:AddSubTab("N", "V61 Integration")
+	local gSrv = SubInt:AddGroupbox("Left", "N", "Optionaler Server-Adapter & Cross-Server Lookup")
+	gSrv:Toggle("Server-Adapter aktivieren", false, function(s)
+		State.ServerAdapterEnabled = s
+	end, { Gear = false, Info = "Verbindet sich mit ReplicatedStorage.GameProServerAdapter." })
+	gSrv:FullButton("Server-Adapter Ping testen", function()
+		local ok, res = Env.InvokeServerAdapter("ping", {})
+		if ok and type(res) == "table" and res.ok then
+			Notify("Server-Adapter", "Verbunden! Spieler: " .. tostring(res.players), "Success")
+		else
+			Notify("Server-Adapter", "Nicht erreichbar (" .. tostring(res) .. "). Template in ServerScriptService kopieren.", "Warn")
+		end
+	end)
+	gSrv:FullButton("ServerScript-Template kopieren", function()
+		Env.TryShowText("ServerScriptService / GameProServerAdapter.lua", SERVER_ADAPTER_TEMPLATE)
+		Notify("Server-Adapter", "ServerScript-Vorlage im Kopierfeld geoeffnet.", "Info")
+	end)
+	local lookupBox = Instance.new("TextBox", gSrv.Frame)
+	lookupBox.Size = UDim2.new(1, -24, 0, 28)
+	lookupBox.BackgroundColor3 = Colors.ElementBg
+	lookupBox.PlaceholderText = "UserId oder Username fuer Lookup..."
+	lookupBox.Text = ""
+	lookupBox.TextColor3 = Colors.TextMain
+	lookupBox.Font = Enum.Font.Gotham
+	lookupBox.TextSize = 10
+	lookupBox.ClearTextOnFocus = false
+	GP.corner(lookupBox, 5)
+	gSrv:FullButton("Profil abfragen (Cross-Server Lookup)", function()
+		lookupPlayerProfile(lookupBox.Text)
+	end)
+
+	local gAlert = SubInt:AddGroupbox("Right", "E", "Discord-Webhook & Detection-Beweissicherung")
+	local urlBox = Instance.new("TextBox", gAlert.Frame)
+	urlBox.Size = UDim2.new(1, -24, 0, 28)
+	urlBox.BackgroundColor3 = Colors.ElementBg
+	urlBox.PlaceholderText = "https://discord.com/api/webhooks/..."
+	urlBox.Text = State.DiscordWebhookUrl or ""
+	urlBox.TextColor3 = Colors.TextMain
+	urlBox.Font = Enum.Font.Code
+	urlBox.TextSize = 10
+	urlBox.ClearTextOnFocus = false
+	GP.corner(urlBox, 5)
+	urlBox.FocusLost:Connect(function()
+		State.DiscordWebhookUrl = urlBox.Text:match("^%s*(.-)%s*$") or ""
+	end)
+	gAlert:Toggle("Discord-Webhook Alerts aktivieren", false, function(s)
+		State.DiscordWebhookEnabled = s
+	end, { Gear = false })
+	gAlert:Dropdown("Webhook Min-Severity", { "Low", "Medium", "High", "Critical" }, 3, function(val)
+		State.DiscordWebhookMinSeverity = val
+	end)
+	gAlert:FullButton("Test-Alert an Discord senden", function()
+		local ok, why = Env.SendDiscordAlert("GamePro V61 Test", "Webhook-Verbindung erfolgreich getestet.", "Low")
+		Notify("Discord", ok and "Test-Alert gesendet!" or ("Fehlgeschlagen: " .. tostring(why)), ok and "Success" or "Warn")
+	end)
+	gAlert:Toggle("Screenshot-Capture bei Detection", false, function(s)
+		State.ScreenshotOnDetection = s
+	end, { Gear = false, Info = "Loest CaptureService-Screenshot & Beweis-Log bei kritischen Treffern aus." })
+end
+
 local function loadModule(pathParts)
 	local modKey = table.concat(pathParts, "/")
 	if __BUNDLE_MODULES and type(__BUNDLE_MODULES[modKey]) == "function" then
@@ -40781,6 +43041,14 @@ local function start()
 	loadModule({ "ui", "keyboard_list" })
 	loadModule({ "features", "world_tools" })
 	loadModule({ "features", "themes_and_routes" })
+
+	-- 4b. GamePro V61 Feature Suites (Combat+, Visuals+, Movement+, Protection+, QoL/Perf+, Integration)
+	loadModule({ "features", "v61_combat" })
+	loadModule({ "features", "v61_visuals" })
+	loadModule({ "features", "v61_movement" })
+	loadModule({ "features", "v61_protection" })
+	loadModule({ "features", "v61_qol_perf" })
+	loadModule({ "features", "v61_integration" })
 
 	-- 5. Runtime Engines, Loops, Input & Autoload
 	loadModule({ "features", "runtime_loop" })
@@ -46837,7 +49105,31 @@ do
 end
 
 --[[
-Änderungen in GamePro 60.1.0 für PC
+Änderungen in GamePro 61.0.0 für PC
+
+• Infrastruktur & Architektur
+  - Version 61.0.0 (Profil-Schema 7 kompatibel zu V60).
+  - Native Crypto SHA-256 wird bevorzugt genutzt, mit automatischem Pure-Luau-Fallback.
+  - Schreib-Rate-Limit zählt jetzt pro Datei (24/s per-file) plus globales Burst-Limit (120/s).
+  - Neue modulare V61-Sektionen: v61_combat, v61_visuals, v61_movement, v61_protection, v61_qol_perf, v61_integration.
+
+• Combat+ (A), Visuals+ (B), Movement+ (C), Schutz+ (D), QoL & Performance (E/F), Integration (G)
+  - Combat: Ping-basierte Prediction, Custom-Animation-Resolver, 5-Punkt Multi-Stage Raycast Visibility,
+    Target-Following / Strafe-Assist, Auto-Peek mit 3D-Anker, Damage-/Hit-Log HUD, Weapon-Aim-Presets.
+  - Visuals: Skeleton-Prediction Bewegungsvektoren, Speed-Indikator pro Spieler, Team-Erkennung (Ally/Enemy),
+    getrennte Item-ESP Kategorien, Bone-Highlight, Health-Prediction-Bar, Chams-Styles (Glow/Outline/Flat/Wireframe),
+    Distance-based Box Coloring.
+  - Movement: Dash/Sprint-Burst, echter Double-Jump, Glide/Slow-Fall, Auto-Vault, Moon-Gravity, Swim-Boost, Sticky-Wall.
+  - Schutz: Anti-AFK, Anti-Kick Monitor, Exploiter-Erkennung, Ban-Wave-Warnung, Rate-Limit/Rollback-Detection,
+    Anti-AutoMod Check, Server-Health-Monitor HUD, lokaler Anti-ForceField-Bypass.
+  - QoL & Performance: Multi-Presets, Keybind-Konflikt-Scanner, Colorblind-Modi (Deuteranopia/Protanopia/Tritanopia),
+    Kompakt-/Dock-Modus, Globale Tooltips, Auto-Backup-Intervall, Profil-Diff-Viewer, Share-URLs,
+    persistente Search-History, Statistik-Overlay HUD, Adaptive ESP-Throttling, Priority-Rendering,
+    LRU Entity-Cache, Batched Humanoid Property-Writes.
+  - Integration: Optionaler Server-Adapter (Client-Bridge + ServerScript-Template), Discord-Webhook Alerts,
+    Screenshot-Capture bei Detection, Cross-Server Profile-Lookup.
+
+Historie — Änderungen in GamePro 60.1.0 für PC
 
 • Start und Bedienung
   Das Skript prüft den Client-Kontext und wartet auf den lokalen Spieler. Beim Entfernen der
