@@ -1,6 +1,6 @@
 --!strict
--- GamePro 67.0.0 | PC | Luau | Ein-Datei-Version für eigene bzw. autorisierte Roblox-Projekte
--- V67 Upgrade: Feature-Dependency-System, Startup/Loader Settings-UI (persisted in settings.json), Keybind-Konflikt-Erkennung, Auto-Safe-Mode bei Detection-Wellen, F2-Tastaturnavigation + Feature-Presets + Profil-Templates + Beschreibungs-Registry, 5 Toast-Positionen & Loader-Musik.
+-- GamePro 70.0.0 | PC | Luau | Ein-Datei-Version für eigene bzw. autorisierte Roblox-Projekte
+-- V70 Upgrade: Loadout-Diff-Viewer (Vorschau + Nur-MUSS), Config-Health-Score im F2-Header, Feature-Timeline-Overlay, Loadout-Share-Codes (GP70-...), AutoEnableDeps (always/never/ask + Reset), ToastMutes Auto-Cleanup & ActionMacro-Hook in applyChange.
 -- Als LocalScript auf dem Client einsetzen, z. B. unter StarterPlayerScripts.
 -- F2 öffnet die Funktionsliste, Strg+L die Tastaturliste und Strg+K die Suche.
 -- Rechte Strg- oder Umschalttaste öffnet das Menü. Ende setzt zurück, Entf beendet die Sitzung.
@@ -42,7 +42,7 @@ type HudRegistry = { [GuiObject]: boolean }
 -- ============================================================================
 
 local Version = {
-	Major = 67,
+	Major = 70,
 	Minor = 0,
 	Patch = 0,
 	Name = "GamePro",
@@ -73,17 +73,19 @@ local Startup = {
 		Warning = "", -- optional: rbxassetid://<ID> (Warn, Combat, Movement)
 		Critical = "", -- optional: rbxassetid://<ID> (Error, Detection)
 	},
+	ForceDefaultSettings = false, -- true = ignoriert alle settings.json-Werte beim Start
+	ForceDefaults = {} :: { [string]: boolean }, -- true = dieses Feld aus Startup erzwingen (ignoriert settings.json)
 	LoaderLogo = "GP",
 	LoaderTheme = "Dark", -- "Dark" | "Light" | "HighContrast"
 	LoaderMusic = "", -- optional: rbxassetid://<ID>; stoppt automatisch beim Fade-Out
 	LoaderStages = ({
-		{ Text = "Initialisiere Umgebung...", Duration = 0.55, SoundId = "" },
-		{ Text = "Lade Konfiguration...", Duration = 0.45, SoundId = "" },
-		{ Text = "Pruefe Integritaet...", Duration = 0.45, SoundId = "" },
-		{ Text = "Registriere Features...", Duration = 0.55, SoundId = "" },
-		{ Text = "Verbinde Services...", Duration = 0.40, SoundId = "" },
-		{ Text = "Bereit.", Duration = 0.25, SoundId = "" },
-	}) :: { { Text: string, Duration: number, SoundId: string } },
+		{ Text = "Initialisiere Umgebung...", Duration = 0.55 },
+		{ Text = "Lade Konfiguration...", Duration = 0.45 },
+		{ Text = "Pruefe Integritaet...", Duration = 0.45 },
+		{ Text = "Registriere Features...", Duration = 0.55 },
+		{ Text = "Verbinde Services...", Duration = 0.40 },
+		{ Text = "Bereit.", Duration = 0.25 },
+	}) :: { { Text: string, Duration: number, SoundId: string? } },
 }
 
 if not game:IsLoaded() then
@@ -957,25 +959,26 @@ do
 	end
 
 	-- Erst jetzt sind die zentralen Lesefunktionen verfügbar. Noch vor dem Profilindex laden.
-	if Exec.HasFS then
+	if Exec.HasFS and not Startup.ForceDefaultSettings then
+		local force = Startup.ForceDefaults or {}
 		local settings = Exec.ReadSettings(Exec)
 		if settings then
-			if settings.VerifyChecksums ~= nil then
+			if force.VerifyChecksums ~= true and settings.VerifyChecksums ~= nil then
 				Exec.SetChecksumMode(settings.VerifyChecksums, false)
 			end
-			if type(settings.ShowLoader) == "boolean" then
+			if force.ShowLoader ~= true and type(settings.ShowLoader) == "boolean" then
 				Startup.ShowLoader = settings.ShowLoader
 			end
-			if type(settings.LoaderTheme) == "string" and (settings.LoaderTheme == "Dark" or settings.LoaderTheme == "Light" or settings.LoaderTheme == "HighContrast") then
+			if force.LoaderTheme ~= true and type(settings.LoaderTheme) == "string" and (settings.LoaderTheme == "Dark" or settings.LoaderTheme == "Light" or settings.LoaderTheme == "HighContrast") then
 				Startup.LoaderTheme = settings.LoaderTheme
 			end
-			if type(settings.LoaderLogo) == "string" and #settings.LoaderLogo > 0 and #settings.LoaderLogo <= 8 then
+			if force.LoaderLogo ~= true and type(settings.LoaderLogo) == "string" and #settings.LoaderLogo > 0 and #settings.LoaderLogo <= 8 then
 				Startup.LoaderLogo = settings.LoaderLogo
 			end
-			if type(settings.LoaderMusic) == "string" then
+			if force.LoaderMusic ~= true and type(settings.LoaderMusic) == "string" then
 				Startup.LoaderMusic = settings.LoaderMusic
 			end
-			if type(settings.ToastSounds) == "table" then
+			if force.ToastSounds ~= true and type(settings.ToastSounds) == "table" then
 				for _, cat in ipairs({ "Neutral", "Positive", "Warning", "Critical" }) do
 					if type(settings.ToastSounds[cat]) == "string" then
 						Startup.ToastSounds[cat] = settings.ToastSounds[cat]
@@ -1359,14 +1362,25 @@ local Env: { [string]: any } = {
 	DetectionAttackCounts = {},
 	DetectionHistory = {},
 	DETECTION_HISTORY_MAX = CONSTANTS.DETECTION_HISTORY_MAX,
-	-- V67 Registries
+	-- V69 Registries (conflicts + requires + Auto-Enable + ToastMutes + ActionMacros)
 	FeatureDeps = {
-		["Enable Dummy Range"] = { conflicts = { "Anti-Fling" } },
+		["Enable Dummy Range"] = { conflicts = { "Anti-Fling (Physics Shield)", "Anti-Fling (V60 Detailed)" } },
 		["Enable Speed Multiplier"] = { conflicts = { "Fast Run" } },
 		["Fast Run"] = { conflicts = { "Enable Speed Multiplier" } },
-		["Auto-Vault"] = { conflicts = { "Flight Mode" } },
-		["Flight Mode"] = { conflicts = { "Auto-Vault" } },
+		["Vault / Auto-Climb (niedrige Waende)"] = { conflicts = { "Flight Mode" } },
+		["Flight Mode"] = { conflicts = { "Vault / Auto-Climb (niedrige Waende)" } },
+		["Enable Zielvorschau"] = { requires = { "Show Target HUD" } },
+		["Box"] = { requires = { "Enable ESP" } },
 	},
+	AutoEnableDeps = {} :: { [string]: string }, -- [label.."|"..req] = "always" | "never" | "ask"
+	ToastMutes = {},
+	FeatureTimeline = {} :: { { Time: string, Label: string, Active: boolean, Detail: string? } },
+	FeatureTimelineVisible = false,
+	ActionMacros = {},
+	ActionMacroRecording = false,
+	ActionMacroBuffer = {},
+	FeatureUsage = {},
+	UserDismissedSuggestion = {},
 	AutoSafeModeEnabled = true,
 	AutoSafeModeTrigger = {
 		AntiFling = { threshold = 10, window = 30 },
@@ -1387,10 +1401,38 @@ local Env: { [string]: any } = {
 		["Enable Speed Multiplier"] = "Multipliziert den Spiel-Standard-WalkSpeed.",
 	},
 	ProfileTemplates = {
-		Combat = { Icon = "⚔", Category = "Combat", Description = "Zielkamera + ESP + Target HUD", Toggles = { ["Enable Zielkamera"] = true, ["Enable ESP"] = true, ["Box"] = true, ["Show Target HUD"] = true } },
-		Stealth = { Icon = "👁", Category = "Visuals", Description = "Nur ESP & Radar, keine Combat-Mods", Toggles = { ["Enable ESP"] = true, ["Box"] = true, ["Name"] = true, ["Enable Radar"] = true, ["Enable Zielkamera"] = false, ["Enable Zielvorschau"] = false } },
-		Farming = { Icon = "💰", Category = "Movement", Description = "Speed Multiplier + Auto BunnyHop", Toggles = { ["Enable Speed Multiplier"] = true, ["Auto BunnyHop"] = true } },
-		ESPOnly = { Icon = "▣", Category = "Visuals", Description = "Kompaktes ESP-Preset (Box + Health)", Toggles = { ["Enable ESP"] = true, ["Box"] = true, ["Health Bar"] = true } },
+		Combat = {
+			Icon = "⚔",
+			Category = "Combat",
+			Description = "Zielkamera + ESP + Target HUD",
+			Priority = { "Enable Zielkamera", "Enable ESP", "Show Target HUD" },
+			Optional = { "Box", "Health Bar" },
+			Forbidden = { "Flight Mode", "Noclip" },
+		},
+		Stealth = {
+			Icon = "👁",
+			Category = "Visuals",
+			Description = "Nur ESP & Radar, keine Combat-Mods",
+			Priority = { "Enable ESP", "Enable Radar" },
+			Optional = { "Box", "Name" },
+			Forbidden = { "Enable Zielkamera", "Enable Zielvorschau", "Enable Dummy Range" },
+		},
+		Farming = {
+			Icon = "💰",
+			Category = "Movement",
+			Description = "Speed Multiplier + Auto BunnyHop",
+			Priority = { "Enable Speed Multiplier", "Auto BunnyHop" },
+			Optional = { "Enable Radar" },
+			Forbidden = { "Fast Run" },
+		},
+		ESPOnly = {
+			Icon = "▣",
+			Category = "Visuals",
+			Description = "Kompaktes ESP-Preset (Box + Health)",
+			Priority = { "Enable ESP", "Box" },
+			Optional = { "Health Bar", "Name" },
+			Forbidden = {},
+		},
 	},
 	LastSafeCFrame = nil,
 	LastSafeHealth = nil,
@@ -3066,6 +3108,18 @@ function Runtime.InstallMovement(Env, State)
 		end
 		local changed = (beforeVal == missing) or (afterVal ~= beforeVal)
 		if changed then
+			if Env.ActionMacroRecording and not Env.ImportBusy and not Env.Disarming then
+				table.insert(Env.ActionMacroBuffer, {
+					Widget = widget,
+					ConfigKey = widget.ConfigKey or widget.Label,
+					Value = afterVal,
+					Delay = 0.04,
+					Time = os.clock(),
+				})
+			end
+			if not opts.Silent and not Env.ImportBusy and not Env.Disarming and Env.RecordTimeline then
+				Env.RecordTimeline(tostring(widget.Label or widget.ConfigKey or "Feature"), afterVal)
+			end
 			if not opts.Silent and not Env.ImportBusy and not Env.Disarming then
 				Env.UserProfileTouched = true
 				if not opts.SkipRecent and Env.RecordRecentFeature then
@@ -4548,6 +4602,608 @@ function Runtime.ResetPendingBindings()
 	Env.BindingToggleObj = nil
 	Env.BindingExtraBtn = nil
 end
+function Env.ProposeFreeKey(busyKey)
+	local candidates = {
+		Enum.KeyCode.G, Enum.KeyCode.H, Enum.KeyCode.J, Enum.KeyCode.K,
+		Enum.KeyCode.L, Enum.KeyCode.U, Enum.KeyCode.I, Enum.KeyCode.O,
+		Enum.KeyCode.V, Enum.KeyCode.B, Enum.KeyCode.N, Enum.KeyCode.M,
+	}
+	for _, code in ipairs(candidates) do
+		if code ~= busyKey then
+			local busy = false
+			for _, w in pairs(Env.AllTogglesMap) do
+				if w and w.Key == code and w.Modifier == nil then
+					busy = true
+					break
+				end
+			end
+			if not busy then
+				for _, b in ipairs(Env.ExtraBindsList or {}) do
+					if b and b.Key == code and b.Modifier == nil then
+						busy = true
+						break
+					end
+				end
+			end
+			if not busy then
+				return code
+			end
+		end
+	end
+	return nil
+end
+
+function Env.GetFeatureDescription(label: string, configKey: string?): string
+	if Env.FeatureDescriptions and Env.FeatureDescriptions[label] then
+		return Env.FeatureDescriptions[label]
+	end
+	local norm = string.lower(label):gsub("[^%w]", "")
+	local impl = (configKey and Env.ImplementedFeatures and Env.ImplementedFeatures[configKey]) or nil
+	if not impl and Env.ImplementedFeatures then
+		for k, v in pairs(Env.ImplementedFeatures) do
+			if string.find(norm, string.lower(k), 1, true) then
+				impl = v
+				break
+			end
+		end
+	end
+	if impl == "local" then
+		return "Client-seitig (lokal) – kein Server-Support noetig."
+	elseif impl == "server-dependent" then
+		return "Server-abhaengig – kann vom Server abgelehnt oder ueberschrieben werden."
+	elseif impl == "partial" then
+		return "Teilweise implementiert – funktioniert in den meisten Spielen."
+	end
+	return "Keine Beschreibung verfuegbar."
+end
+
+function Env.ValidateFeatureDeps()
+	local knownLabels: { [string]: boolean } = {}
+	for _, w in pairs(Env.AllTogglesMap) do
+		if w and type(w.Label) == "string" then
+			knownLabels[w.Label] = true
+		end
+	end
+	local missing = {}
+	for label, dep in pairs(Env.FeatureDeps or {}) do
+		if not knownLabels[label] then
+			table.insert(missing, "FEATURE: " .. label)
+		end
+		for _, conflict in ipairs(dep.conflicts or {}) do
+			if not knownLabels[conflict] then
+				table.insert(missing, "CONFLICT: " .. conflict .. " (in " .. label .. ")")
+			end
+		end
+		for _, req in ipairs(dep.requires or {}) do
+			if not knownLabels[req] then
+				table.insert(missing, "REQUIRES: " .. req .. " (in " .. label .. ")")
+			end
+		end
+	end
+	if #missing > 0 then
+		warn("[GamePro] FeatureDeps: " .. #missing .. " Labels nicht gefunden:")
+		for _, m in ipairs(missing) do
+			warn("  - " .. m)
+		end
+		if not Env.Testing and Env.Notify then
+			Env.Notify("FeatureDeps-Check", #missing .. " Labels nicht gefunden – Konflikt-Erkennung teilweise inaktiv.", "Warn", { Duration = 8 })
+		end
+	end
+	return #missing == 0, missing
+end
+
+function Env.ResetAutoEnableDeps()
+	table.clear(Env.AutoEnableDeps)
+	if Env.Notify then
+		Env.Notify("Abhaengigkeiten", "Auto-Enable Regeln (Immer/Nie) zurueckgesetzt.", "Info")
+	end
+end
+
+-- V70: Feature-Timeline (chronologische Anzeige der letzten Aktionen in der Ecke)
+local timelineGui: ScreenGui? = nil
+local timelineListFrame: Frame? = nil
+
+local function renderTimeline()
+	if not timelineListFrame or not timelineListFrame.Parent then
+		return
+	end
+	for _, ch in ipairs(timelineListFrame:GetChildren()) do
+		if ch:IsA("TextLabel") then
+			ch:Destroy()
+		end
+	end
+	local maxShow = math.min(#Env.FeatureTimeline, 8)
+	for i = 1, maxShow do
+		local it = Env.FeatureTimeline[i]
+		local row = Instance.new("TextLabel", timelineListFrame)
+		row.Size = UDim2.new(1, 0, 0, 16)
+		row.BackgroundTransparency = 1
+		row.Font = Enum.Font.Code
+		row.TextSize = 11
+		row.TextXAlignment = Enum.TextXAlignment.Left
+		row.TextTruncate = Enum.TextTruncate.AtEnd
+		local dotChar = it.Active and "●" or "○"
+		row.TextColor3 = it.Active and Colors.Success or Colors.TextMuted
+		row.Text = string.format("[%s %s] %s %s", dotChar, it.Time, it.Label, it.Detail or (it.Active and "aktiviert" or "deaktiviert"))
+	end
+end
+
+function Env.RecordTimeline(label: string, value: any)
+	if Env.Testing then
+		return
+	end
+	local active = (type(value) == "boolean") and value or true
+	local detail = (type(value) == "boolean") and (value and "aktiviert" or "deaktiviert") or ("= " .. tostring(value))
+	table.insert(Env.FeatureTimeline, 1, {
+		Time = os.date("%H:%M:%S"),
+		Label = label,
+		Active = active,
+		Detail = detail,
+	})
+	while #Env.FeatureTimeline > 25 do
+		table.remove(Env.FeatureTimeline)
+	end
+	if Env.FeatureTimelineVisible then
+		renderTimeline()
+	end
+end
+
+function Env.SetFeatureTimelineVisible(show: boolean)
+	Env.FeatureTimelineVisible = show == true
+	if not show then
+		if timelineGui and timelineGui.Parent then
+			timelineGui:Destroy()
+		end
+		timelineGui = nil
+		timelineListFrame = nil
+		return
+	end
+	if timelineGui and timelineGui.Parent then
+		renderTimeline()
+		return
+	end
+	local pg = player:FindFirstChildOfClass("PlayerGui") or player:WaitForChild("PlayerGui")
+	local guiParent = (GP.Exec and GP.Exec.GetGuiParent(pg)) or pg
+	local root = Instance.new("ScreenGui")
+	root.Name = "GamePro_Timeline"
+	root.ResetOnSpawn = false
+	root.DisplayOrder = 850
+	root.IgnoreGuiInset = true
+	root.Parent = guiParent
+	timelineGui = root
+
+	local box = Instance.new("Frame", root)
+	box.Size = UDim2.fromOffset(310, 166)
+	box.Position = UDim2.new(0, 16, 1, -182)
+	box.BackgroundColor3 = Colors.WindowBg
+	box.BackgroundTransparency = 0.14
+	box.BorderSizePixel = 0
+	corner(box, 8)
+	stroke(box, Colors.Accent, 1).Transparency = 0.5
+
+	local hdr = Instance.new("TextLabel", box)
+	hdr.Size = UDim2.new(1, -16, 0, 20)
+	hdr.Position = UDim2.new(0, 8, 0, 4)
+	hdr.BackgroundTransparency = 1
+	hdr.Text = "FEATURE TIMELINE (Letzte Aktionen)"
+	hdr.Font = Enum.Font.GothamBold
+	hdr.TextSize = 10
+	hdr.TextColor3 = Colors.Accent
+	hdr.TextXAlignment = Enum.TextXAlignment.Left
+
+	local list = Instance.new("Frame", box)
+	list.Size = UDim2.new(1, -16, 1, -28)
+	list.Position = UDim2.new(0, 8, 0, 24)
+	list.BackgroundTransparency = 1
+	local lLay = Instance.new("UIListLayout", list)
+	lLay.Padding = UDim.new(0, 1)
+	timelineListFrame = list
+	renderTimeline()
+end
+Env.RegisterCleanup("V70Timeline", function()
+	Env.SetFeatureTimelineVisible(false)
+end)
+
+-- V70: Loadout-Codes (Base64 + Kurz-Pruefsumme fuer einfaches Sharing)
+local B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local function b64Encode(data: string): string
+	return ((data:gsub(".", function(x)
+		local r, b = "", x:byte()
+		for i = 8, 1, -1 do
+			r = r .. (b % 2 ^ i - b % 2 ^ (i - 1) > 0 and "1" or "0")
+		end
+		return r
+	end) .. "0000"):gsub("%d%d%d?%d?%d?%d?", function(x)
+		if #x < 6 then
+			return ""
+		end
+		local c = 0
+		for i = 1, 6 do
+			c = c + (x:sub(i, i) == "1" and 2 ^ (6 - i) or 0)
+		end
+		return B64_CHARS:sub(c + 1, c + 1)
+	end) .. ({ "", "==", "=" })[#data % 3 + 1])
+end
+local function b64Decode(data: string): string
+	data = string.gsub(data, "[^" .. B64_CHARS .. "=]", "")
+	return (data:gsub(".", function(x)
+		if x == "=" then
+			return ""
+		end
+		local r, f = "", (B64_CHARS:find(x, 1, true) or 1) - 1
+		for i = 6, 1, -1 do
+			r = r .. (f % 2 ^ i - f % 2 ^ (i - 1) > 0 and "1" or "0")
+		end
+		return r
+	end):gsub("%d%d%d?%d?%d?%d?%d?%d?", function(x)
+		if #x ~= 8 then
+			return ""
+		end
+		local c = 0
+		for i = 1, 8 do
+			c = c + (x:sub(i, i) == "1" and 2 ^ (8 - i) or 0)
+		end
+		return string.char(c)
+	end))
+end
+local function quickTag4(s: string): string
+	local h = 5381
+	for i = 1, #s do
+		h = (h * 33 + string.byte(s, i)) % 65536
+	end
+	return string.format("%04X", h)
+end
+
+function Env.ExportLoadoutCode(templateName: string): string?
+	local tpl = Env.ProfileTemplates and Env.ProfileTemplates[templateName]
+	if not tpl then
+		return nil
+	end
+	local ok, json = pcall(Svc.Http.JSONEncode, Svc.Http, {
+		N = templateName,
+		I = tpl.Icon or "★",
+		P = tpl.Priority or {},
+		O = tpl.Optional or {},
+		F = tpl.Forbidden or {},
+	})
+	if not ok or type(json) ~= "string" then
+		return nil
+	end
+	local b64 = b64Encode(json)
+	local code = "GP70-" .. quickTag4(b64) .. "-" .. b64
+	if GP.Exec and GP.Exec.Copy then
+		GP.Exec.Copy(code)
+	end
+	if Env.Notify then
+		Env.Notify("Loadout-Code", templateName .. " kopiert (" .. #code .. " Zeichen).", "Save")
+	end
+	return code
+end
+
+function Env.ImportLoadoutCode(code: string): (boolean, string)
+	if type(code) ~= "string" then
+		return false, "invalid_input"
+	end
+	local tag, b64 = code:match("^%s*GP70%-([%x][%x][%x][%x])%-(.+)%s*$")
+	if not tag or not b64 or quickTag4(b64) ~= string.upper(tag) then
+		if Env.Notify then
+			Env.Notify("Loadout-Import", "Ungueltiger Loadout-Code oder Pruefsumme falsch.", "Error")
+		end
+		return false, "checksum_failed"
+	end
+	local ok, obj = pcall(Svc.Http.JSONDecode, Svc.Http, b64Decode(b64))
+	if not ok or type(obj) ~= "table" or type(obj.N) ~= "string" then
+		return false, "decode_failed"
+	end
+	Env.ProfileTemplates[obj.N] = {
+		Icon = tostring(obj.I or "★"),
+		Category = "Imported",
+		Description = "Importiertes Loadout",
+		Priority = type(obj.P) == "table" and obj.P or {},
+		Optional = type(obj.O) == "table" and obj.O or {},
+		Forbidden = type(obj.F) == "table" and obj.F or {},
+	}
+	if Env.Notify then
+		Env.Notify("Loadout-Import", "Loadout '" .. obj.N .. "' importiert!", "Success")
+	end
+	return true, obj.N
+end
+
+-- V70: Loadout-Diff-Viewer (Vorschau vor dem Anwenden)
+function Env.OpenLoadoutPreview(templateName: string)
+	local tpl = Env.ProfileTemplates and Env.ProfileTemplates[templateName]
+	if not tpl then
+		return
+	end
+	local pg = player:FindFirstChildOfClass("PlayerGui") or player:WaitForChild("PlayerGui")
+	local guiParent = (GP.Exec and GP.Exec.GetGuiParent(pg)) or pg
+	local old = guiParent:FindFirstChild("GamePro_LoadoutDiff")
+	if old then
+		old:Destroy()
+	end
+	local root = Instance.new("ScreenGui")
+	root.Name = "GamePro_LoadoutDiff"
+	root.ResetOnSpawn = false
+	root.DisplayOrder = 950
+	root.IgnoreGuiInset = true
+	root.Parent = guiParent
+
+	local panel = Instance.new("Frame", root)
+	panel.Size = UDim2.fromOffset(480, 340)
+	panel.Position = UDim2.new(0.5, -240, 0.5, -170)
+	panel.BackgroundColor3 = Colors.WindowBg
+	panel.BorderSizePixel = 0
+	corner(panel, 10)
+	stroke(panel, Colors.Accent, 1.5)
+
+	local hdr = Instance.new("TextLabel", panel)
+	hdr.Size = UDim2.new(1, -24, 0, 32)
+	hdr.Position = UDim2.new(0, 12, 0, 8)
+	hdr.BackgroundTransparency = 1
+	hdr.Text = string.format("%s Loadout-Vorschau: %s", tpl.Icon or "★", templateName)
+	hdr.Font = Enum.Font.GothamBold
+	hdr.TextSize = 14
+	hdr.TextColor3 = Colors.Accent
+	hdr.TextXAlignment = Enum.TextXAlignment.Left
+
+	local scroll = Instance.new("ScrollingFrame", panel)
+	scroll.Size = UDim2.new(1, -24, 1, -96)
+	scroll.Position = UDim2.new(0, 12, 0, 44)
+	scroll.BackgroundColor3 = Colors.GroupBg
+	scroll.BorderSizePixel = 0
+	scroll.ScrollBarThickness = 4
+	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	scroll.CanvasSize = UDim2.fromOffset(0, 0)
+	corner(scroll, 6)
+	local lay = Instance.new("UIListLayout", scroll)
+	lay.Padding = UDim.new(0, 3)
+
+	local function addDiffRows(list: { string }?, tagTxt: string, desired: boolean, col: Color3)
+		for _, lbl in ipairs(list or {}) do
+			local curState = "?"
+			for _, w in pairs(Env.AllTogglesMap) do
+				if w and w.Label == lbl and w.Get then
+					local ok, v = pcall(w.Get)
+					curState = (ok and v == true) and "AN" or "AUS"
+					break
+				end
+			end
+			local r = Instance.new("TextLabel", scroll)
+			r.Size = UDim2.new(1, -12, 0, 22)
+			r.BackgroundTransparency = 1
+			r.Font = Enum.Font.Code
+			r.TextSize = 11
+			r.TextXAlignment = Enum.TextXAlignment.Left
+			r.TextColor3 = col
+			r.Text = string.format(" %-28s | %3s -> %3s (%s)", lbl:sub(1, 28), curState, desired and "AN" or "AUS", tagTxt)
+		end
+	end
+	addDiffRows(tpl.Priority, "MUSS", true, Colors.Success)
+	addDiffRows(tpl.Optional, "OPT", true, Colors.Accent)
+	addDiffRows(tpl.Forbidden, "VER", false, Colors.Danger)
+
+	local function makeBtn(txt: string, xOff: number, w: number, bg: Color3, cb: () -> ())
+		local b = Instance.new("TextButton", panel)
+		b.Size = UDim2.fromOffset(w, 30)
+		b.Position = UDim2.new(0, xOff, 1, -40)
+		b.BackgroundColor3 = bg
+		b.Text = txt
+		b.Font = Enum.Font.GothamBold
+		b.TextSize = 11
+		b.TextColor3 = Color3.new(1, 1, 1)
+		corner(b, 6)
+		b.MouseButton1Click:Connect(function()
+			root:Destroy()
+			cb()
+		end)
+	end
+	makeBtn("Uebernehmen", 12, 130, Colors.GreenBtn, function()
+		if Env.ApplyProfileTemplate then
+			Env.ApplyProfileTemplate(templateName, false)
+		end
+	end)
+	makeBtn("Nur MUSS", 150, 110, Colors.ActiveTabBg, function()
+		if Env.ApplyProfileTemplate then
+			Env.ApplyProfileTemplate(templateName, true)
+		end
+	end)
+	makeBtn("Code kopieren", 268, 108, Colors.ElementBg, function()
+		Env.ExportLoadoutCode(templateName)
+	end)
+	makeBtn("Abbrechen", 384, 84, Colors.RedBtn, function() end)
+end
+
+function Env.ResetUsageSuggestions()
+	table.clear(Env.UserDismissedSuggestion)
+	table.clear(Env.FeatureUsage)
+	if Env.Notify then
+		Env.Notify("Vorschlaege", "Usage-Tracking & Keybind-Vorschlaege zurueckgesetzt.", "Info")
+	end
+end
+
+function Env.MuteToastCategory(sevName: string, seconds: number?)
+	Env.ToastMutes = Env.ToastMutes or {}
+	if not seconds or seconds <= 0 then
+		Env.ToastMutes[sevName] = nil
+		return
+	end
+	Env.ToastMutes[sevName] = (seconds == math.huge) and math.huge or (os.clock() + seconds)
+end
+
+function Env.AnalyzeConfig()
+	local issues = {}
+	if State.AimAssist and (State.AimFOV or 0) < 30 then
+		table.insert(issues, {
+			Feature = "Enable Zielkamera",
+			Issue = "FOV sehr klein (<30px) – assistiert kaum",
+			Fix = "FOV auf 120px setzen",
+			OnFix = function()
+				State.AimFOV = 120
+				if UI.fovCircle then
+					UI.fovCircle.Size = UDim2.new(0, 240, 0, 240)
+				end
+			end,
+		})
+	end
+	if State.MasterESP and not State.ESPBox2D and not State.ESPNametags and not State.ESPSkeleton and not State.ESPChams then
+		table.insert(issues, {
+			Feature = "Enable ESP",
+			Issue = "ESP aktiv, aber kein Element (Box/Name/Skeleton/Chams) an",
+			Fix = "Box aktivieren",
+			OnFix = function()
+				for _, w in pairs(Env.AllTogglesMap) do
+					if w and w.Label == "Box" and w.Set then
+						Env.ApplyWidgetChange(w, true, { Silent = true })
+						break
+					end
+				end
+			end,
+		})
+	end
+	if State.SilentAim and not State.TargetHUD then
+		table.insert(issues, {
+			Feature = "Enable Zielvorschau",
+			Issue = "Zielvorschau ohne Target HUD aktiv",
+			Fix = "Show Target HUD aktivieren",
+			OnFix = function()
+				for _, w in pairs(Env.AllTogglesMap) do
+					if w and w.Label == "Show Target HUD" and w.Set then
+						Env.ApplyWidgetChange(w, true, { Silent = true })
+						break
+					end
+				end
+			end,
+		})
+	end
+	return issues
+end
+
+function Env.StartFeatureMacroRecord()
+	Env.ActionMacroRecording = true
+	table.clear(Env.ActionMacroBuffer)
+	if Env.Notify then
+		Env.Notify("Action-Recorder", "Aufnahme gestartet – schalte jetzt Features um.", "Info")
+	end
+end
+
+function Env.StopFeatureMacroRecord(name: string?)
+	Env.ActionMacroRecording = false
+	local slot = name or "QuickMacro"
+	Env.ActionMacros[slot] = table.clone(Env.ActionMacroBuffer)
+	if Env.Notify then
+		Env.Notify("Action-Recorder", string.format("Macro '%s' mit %d Schritten gespeichert.", slot, #Env.ActionMacroBuffer), "Save")
+	end
+	return #Env.ActionMacroBuffer
+end
+
+function Env.PlayFeatureMacro(name: string?)
+	local slot = name or "QuickMacro"
+	local steps = Env.ActionMacros and Env.ActionMacros[slot]
+	if not steps or #steps == 0 then
+		if Env.Notify then
+			Env.Notify("Action-Recorder", "Kein Macro '" .. slot .. "' vorhanden.", "Warn")
+		end
+		return 0
+	end
+	task.spawn(function()
+		for _, step in ipairs(steps) do
+			if not State.Running then
+				break
+			end
+			if step.Widget and step.Widget.Set then
+				Env.ApplyWidgetChange(step.Widget, step.Value, { Silent = true })
+			end
+			task.wait(step.Delay or 0.04)
+		end
+		if Env.Notify then
+			Env.Notify("Action-Recorder", string.format("Macro '%s' (%d Schritte) ausgefuehrt.", slot, #steps), "Success")
+		end
+	end)
+	return #steps
+end
+
+function Env.TrackUsage(configKey: string, widget: any)
+	if Env.Testing or Env.ImportBusy or Env.Disarming or type(configKey) ~= "string" then
+		return
+	end
+	Env.FeatureUsage = Env.FeatureUsage or {}
+	Env.UserDismissedSuggestion = Env.UserDismissedSuggestion or {}
+	local count = (Env.FeatureUsage[configKey] or 0) + 1
+	Env.FeatureUsage[configKey] = count
+	if count == 10 and widget and not widget.Key and not Env.UserDismissedSuggestion[configKey] then
+		if Env.Notify then
+			Env.Notify(
+				"Keybind-Vorschlag",
+				string.format("%s wurde %d× aktiviert. Keybind setzen?", tostring(widget.Label or configKey), count),
+				"Info",
+				{
+					Duration = 6,
+					Actions = {
+						{
+							Label = "Ja (setzen)",
+							Callback = function()
+								local free = Env.ProposeFreeKey(nil)
+								if free and widget then
+									widget.Key = free
+									widget.Modifier = nil
+									if widget.BindBtn then
+										widget.BindBtn.Text = Runtime.BindingLabel(free, nil, true)
+										widget.BindBtn.TextColor3 = Colors.Accent
+										widget.BindBtn.Visible = true
+									end
+									Env.Notify("Keybind gesetzt", tostring(widget.Label) .. " -> [" .. free.Name .. "]", "Success")
+								end
+							end,
+						},
+						{
+							Label = "Nie",
+							Callback = function()
+								Env.UserDismissedSuggestion[configKey] = true
+							end,
+						},
+					},
+				}
+			)
+		end
+	end
+end
+
+function Env.TryRecoverSession()
+	if not Exec or not Exec.HasFS or not Exec.UnsavedRecoveryFile then
+		return false
+	end
+	local raw, status = Exec.ReadChecked(Exec, Exec.UnsavedRecoveryFile)
+	if status ~= "OK" or type(raw) ~= "string" then
+		return false
+	end
+	local ok, obj = pcall(Svc.Http.JSONDecode, Svc.Http, raw)
+	if not ok or type(obj) ~= "table" then
+		return false
+	end
+	Env.RecoveredSession = obj
+	if Env.Notify then
+		Env.Notify(
+			"Session-Recovery",
+			"Nicht gespeicherte Sitzung gefunden. Wiederherstellen oder verwerfen?",
+			"Recovery",
+			{
+				Duration = 7,
+				Actions = {
+					{
+						Label = "Verwerfen",
+						Callback = function()
+							Env.RecoveredSession = nil
+							pcall(Exec.SafeDelFile, Exec.UnsavedRecoveryFile)
+							Env.Notify("Session-Recovery", "Wiederherstellungsdaten verworfen.", "Info")
+						end,
+					},
+				},
+			}
+		)
+	end
+	return true
+end
+
 function Env.FindKeybindConflict(widget, key, mod)
 	if not key then
 		return nil
@@ -8584,6 +9240,16 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 			return nil
 		end
 
+		-- V70: Toast-Kategorie-Mute mit Auto-Cleanup bei Ablauf
+		local muteUntil = Env.ToastMutes and Env.ToastMutes[sevName]
+		if muteUntil then
+			if os.clock() < muteUntil then
+				return nil
+			else
+				Env.ToastMutes[sevName] = nil
+			end
+		end
+
 		-- DoNotDisturb: Log-Eintrag behalten + optional in DND-Queue merken
 		if Env.DoNotDisturb then
 			if State.ToastDndQueue and not opts._fromDndFlush then
@@ -8670,9 +9336,11 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 		local accentCol, bgCol, strokeCol = resolveToastColors(info)
 		local animationName = opts.Animation or info.Animation or "FadeIn"
 
+		local hasActions = type(opts.Actions) == "table" and #opts.Actions > 0
+		local cardH = hasActions and (CARD_HEIGHT + 28) or CARD_HEIGHT
 		local card = Instance.new("Frame")
 		card.Name = "Toast_" .. sevName
-		card.Size = UDim2.fromOffset(CARD_WIDTH, CARD_HEIGHT)
+		card.Size = UDim2.fromOffset(CARD_WIDTH, cardH)
 		card.Position = UDim2.new(1, -16 - CARD_WIDTH, 0, 16)
 		card.BackgroundColor3 = bgCol
 		card.BackgroundTransparency = 0
@@ -8772,13 +9440,17 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 			dismissToast(entry)
 		end)
 
-		-- Klick -> Aktion + V63 Drag-to-Dismiss
+		-- Klick -> Aktion + V63 Drag-to-Dismiss (V69: laesst ActionsRow frei, Rechtsklick = 5 Min Mute)
 		local clickLayer = Instance.new("TextButton", card)
 		clickLayer.Name = "ClickAction"
-		clickLayer.Size = UDim2.new(1, -26, 1, 0)
+		clickLayer.Size = hasActions and UDim2.new(1, -26, 1, -32) or UDim2.new(1, -26, 1, 0)
 		clickLayer.BackgroundTransparency = 1
 		clickLayer.Text = ""
 		clickLayer.ZIndex = card.ZIndex + 1
+		clickLayer.MouseButton2Click:Connect(function()
+			Env.MuteToastCategory(sevName, 300)
+			dismissToast(entry)
+		end)
 
 		local dragStartX = nil
 		local dragOriginPos = nil
@@ -8832,6 +9504,45 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 			end
 			dismissToast(entry)
 		end)
+
+		-- V68: Gmail-Style Aktions-Buttons direkt im Toast
+		if hasActions then
+			local actRow = Instance.new("Frame", card)
+			actRow.Name = "ActionsRow"
+			actRow.Size = UDim2.new(1, -64, 0, 22)
+			actRow.Position = UDim2.new(0, 56, 1, -30)
+			actRow.BackgroundTransparency = 1
+			actRow.ZIndex = card.ZIndex + 3
+			local aLayout = Instance.new("UIListLayout", actRow)
+			aLayout.FillDirection = Enum.FillDirection.Horizontal
+			aLayout.Padding = UDim.new(0, 6)
+			for idx, act in ipairs(opts.Actions) do
+				if idx <= 3 and type(act) == "table" and type(act.Label) == "string" then
+					local aBtn = Instance.new("TextButton", actRow)
+					aBtn.Size = UDim2.new(0, 0, 1, 0)
+					aBtn.AutomaticSize = Enum.AutomaticSize.X
+					aBtn.BackgroundColor3 = accentCol
+					aBtn.BackgroundTransparency = 0.78
+					aBtn.BorderSizePixel = 0
+					aBtn.Text = act.Label
+					aBtn.Font = Enum.Font.GothamBold
+					aBtn.TextSize = 10
+					aBtn.TextColor3 = accentCol
+					aBtn.Active = true
+					aBtn.ZIndex = card.ZIndex + 4
+					corner(aBtn, 4)
+					local aPad = Instance.new("UIPadding", aBtn)
+					aPad.PaddingLeft = UDim.new(0, 8)
+					aPad.PaddingRight = UDim.new(0, 8)
+					aBtn.MouseButton1Click:Connect(function()
+						if type(act.Callback) == "function" then
+							Runtime.Safe("ToastAction/" .. act.Label, act.Callback)
+						end
+						dismissToast(entry)
+					end)
+				end
+			end
+		end
 
 		repositionToasts()
 		local animFn = NotifyAnimations[animationName] or NotifyAnimations.FadeIn
@@ -9949,19 +10660,53 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 				obj.SetVisual(previous)
 				return false
 			end
-			-- V67: Feature-Dependency-System (Konflikte automatisch aufloesen)
+			-- V69: Feature-Dependency-System (conflicts + requires mit Auto-Enable)
 			if state == true and not Env.ImportBusy and not Env.Disarming and Env.FeatureDeps then
 				local dep = Env.FeatureDeps[labelText]
-				if dep and type(dep.conflicts) == "table" then
-					for _, conflictLbl in ipairs(dep.conflicts) do
-						for _, other in pairs(Env.AllTogglesMap) do
-							if other ~= obj and other.Label == conflictLbl and other.Get and other.Get() == true then
-								if Env.SetChecked(other, false) and not Env.Testing then
-									Notify("Konflikt geloest", labelText .. " aktiviert – " .. conflictLbl .. " deaktiviert.", "Warn")
+				if dep then
+					if type(dep.conflicts) == "table" then
+						for _, conflictLbl in ipairs(dep.conflicts) do
+							for _, other in pairs(Env.AllTogglesMap) do
+								if other ~= obj and other.Label == conflictLbl and other.Get and other.Get() == true then
+									if Env.SetChecked(other, false) and not Env.Testing then
+										Notify("Konflikt geloest", labelText .. " aktiviert – " .. conflictLbl .. " deaktiviert.", "Warn")
+									end
 								end
 							end
 						end
 					end
+					if type(dep.requires) == "table" then
+						for _, reqLbl in ipairs(dep.requires) do
+							for _, other in pairs(Env.AllTogglesMap) do
+								if other ~= obj and other.Label == reqLbl and other.Get and other.Get() == false then
+									local pairKey = labelText .. "|" .. reqLbl
+									local mode = (Env.AutoEnableDeps and Env.AutoEnableDeps[pairKey]) or "ask"
+									if mode == "always" then
+										Env.SetChecked(other, true)
+									elseif mode == "ask" and not Env.Testing then
+										local reqWidget = other
+										Notify("Abhaengigkeit", labelText .. " benoetigt: " .. reqLbl, "Info", {
+											Duration = 6,
+											Actions = {
+												{ Label = "Aktivieren", Callback = function() Env.ApplyWidgetChange(reqWidget, true, { RecordUndo = true }) end },
+												{ Label = "Immer", Callback = function() Env.AutoEnableDeps[pairKey] = "always"; Env.ApplyWidgetChange(reqWidget, true, { RecordUndo = true }) end },
+												{ Label = "Nie", Callback = function() Env.AutoEnableDeps[pairKey] = "never" end },
+											},
+										})
+									end
+									break
+								end
+							end
+						end
+					end
+				end
+			end
+			if state ~= previous and not Env.ImportBusy and not Env.Disarming and not Env.IsWidgetSuppressed(obj) then
+				if Env.ActionMacroRecording then
+					table.insert(Env.ActionMacroBuffer, { Widget = obj, ConfigKey = obj.ConfigKey or uniqueKey, Value = state, Delay = 0.04, Time = os.clock() })
+				end
+				if Env.RecordTimeline then
+					Env.RecordTimeline(labelText, state)
 				end
 			end
 			if
@@ -9972,6 +10717,9 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 				and Env.RecordRecentFeature
 			then
 				Env.RecordRecentFeature(obj.ConfigKey or uniqueKey, labelText)
+			end
+			if state == true and state ~= previous and Env.TrackUsage then
+				Env.TrackUsage(obj.ConfigKey or uniqueKey, obj)
 			end
 			if
 				not Env.ImportBusy
@@ -44000,16 +44748,16 @@ __BUNDLE_MODULES["features/v61_qol_perf"] = function(GP: GameProContext)
 		{
 			Text = "Preset: Combat",
 			OnClick = function()
-				if Env.ApplyProfileTemplate then
-					Env.ApplyProfileTemplate("Combat")
+				if Env.OpenLoadoutPreview then
+					Env.OpenLoadoutPreview("Combat")
 				end
 			end,
 		},
 		{
 			Text = "Preset: Stealth",
 			OnClick = function()
-				if Env.ApplyProfileTemplate then
-					Env.ApplyProfileTemplate("Stealth")
+				if Env.OpenLoadoutPreview then
+					Env.OpenLoadoutPreview("Stealth")
 				end
 			end,
 		},
@@ -44018,20 +44766,94 @@ __BUNDLE_MODULES["features/v61_qol_perf"] = function(GP: GameProContext)
 		{
 			Text = "Preset: Farming",
 			OnClick = function()
-				if Env.ApplyProfileTemplate then
-					Env.ApplyProfileTemplate("Farming")
+				if Env.OpenLoadoutPreview then
+					Env.OpenLoadoutPreview("Farming")
 				end
 			end,
 		},
 		{
 			Text = "Preset: ESPOnly",
 			OnClick = function()
-				if Env.ApplyProfileTemplate then
-					Env.ApplyProfileTemplate("ESPOnly")
+				if Env.OpenLoadoutPreview then
+					Env.OpenLoadoutPreview("ESPOnly")
 				end
 			end,
 		},
 	})
+	gStartupV67:ButtonRow({
+		{
+			Text = "FeatureDeps pruefen",
+			OnClick = function()
+				local ok, miss = Env.ValidateFeatureDeps()
+				Env.Notify("FeatureDeps Self-Check", ok and "Alle Labels gueltig!" or (#miss .. " Labels fehlen (Output pruefen)."), ok and "Success" or "Warn")
+			end,
+		},
+		{
+			Text = "Config-Health pruefen",
+			OnClick = function()
+				local issues = Env.AnalyzeConfig()
+				if #issues == 0 then
+					Env.Notify("Config-Health", "Keine Probleme gefunden – alles optimal!", "Success")
+				else
+					Env.Notify("Config-Health", #issues .. " Problem(e) gefunden: " .. issues[1].Issue, "Warn", {
+						Duration = 7,
+						Actions = {
+							{
+								Label = "Alle fixen",
+								Callback = function()
+									for _, it in ipairs(issues) do
+										if type(it.OnFix) == "function" then
+											pcall(it.OnFix)
+										end
+									end
+									Env.Notify("Config-Health", #issues .. " Problem(e) automatisch behoben.", "Success")
+								end,
+							},
+						},
+					})
+				end
+			end,
+		},
+	})
+	gStartupV67:ButtonRow({
+		{
+			Text = "Vorschlaege Reset",
+			OnClick = function()
+				Env.ResetUsageSuggestions()
+			end,
+		},
+		{
+			Text = "Toast-Mutes Reset",
+			OnClick = function()
+				table.clear(Env.ToastMutes)
+				Env.Notify("Toast-Mutes", "Alle stummgeschalteten Kategorien wieder aktiv.", "Info")
+			end,
+		},
+	})
+	gStartupV67:ButtonRow({
+		{
+			Text = "Macro: Rec/Stop",
+			OnClick = function()
+				if Env.ActionMacroRecording then
+					Env.StopFeatureMacroRecord("QuickMacro")
+				else
+					Env.StartFeatureMacroRecord()
+				end
+			end,
+		},
+		{
+			Text = "Macro: Abspielen",
+			OnClick = function()
+				Env.PlayFeatureMacro("QuickMacro")
+			end,
+		},
+	})
+	gStartupV67:Toggle("Feature-Timeline Overlay (Ecke)", false, function(s)
+		Env.SetFeatureTimelineVisible(s)
+	end, { Gear = false })
+	gStartupV67:FullButton("Auto-Enable Regeln (Immer/Nie) zuruecksetzen", function()
+		Env.ResetAutoEnableDeps()
+	end)
 	gNotifV62:FullButton("Schnelltest: Alle 11 Typen + Edge-Case", function()
 		task.spawn(function()
 			local suite = {
@@ -44607,14 +45429,11 @@ do
 			end
 		end
 
-		-- V67 Tooltips mit FeatureDescriptions-Registry
+		-- V68 Tooltips mit Env.GetFeatureDescription (inkl. ImplementedFeatures-Fallback)
 		card.MouseEnter:Connect(function()
 			if UI.tooltip and UI.tooltip.Parent then
-				local regDesc = Env.FeatureDescriptions and Env.FeatureDescriptions[entry.Label]
-				local desc = regDesc
-					and string.format("%s [%s]%s\n%s", entry.Label, entry.Category, entry.Risky and " (Risky)" or "", regDesc)
-					or string.format("%s [%s]%s  ·  Klick: Toggle | Shift+Klick: Auswahl | Rechtsklick: Keybind", entry.Label, entry.Category, entry.Risky and " (Risky)" or "")
-				UI.tooltip.Text = desc
+				local regDesc = Env.GetFeatureDescription(entry.Label, entry.ConfigKey)
+				UI.tooltip.Text = string.format("%s [%s]%s\n%s", entry.Label, entry.Category, entry.Risky and " (Risky)" or "", regDesc)
 				local pos = card.AbsolutePosition
 				UI.tooltip.Position = UDim2.fromOffset(pos.X, math.max(8, pos.Y - 30))
 				UI.tooltip.Visible = true
@@ -44793,6 +45612,46 @@ do
 		title.TextSize = 13
 		title.TextColor3 = Colors.TextMain
 		title.TextXAlignment = Enum.TextXAlignment.Left
+
+		-- V70: Config-Health-Score Badge direkt im F2-Header
+		local issuesNow = Env.AnalyzeConfig and Env.AnalyzeConfig() or {}
+		local healthScore = math.max(0, 10 - (#issuesNow * 2))
+		local healthBtn = Instance.new("TextButton", header)
+		healthBtn.Size = UDim2.fromOffset(98, 28)
+		healthBtn.Position = UDim2.new(1, -356, 0, 14)
+		healthBtn.BackgroundColor3 = (#issuesNow == 0) and Color3.fromRGB(22, 48, 30) or Color3.fromRGB(58, 36, 16)
+		healthBtn.BorderSizePixel = 0
+		healthBtn.Text = string.format("Health: %d/10", healthScore)
+		healthBtn.Font = Enum.Font.GothamBold
+		healthBtn.TextSize = 11
+		healthBtn.TextColor3 = (#issuesNow == 0) and Colors.Success or Colors.Warning
+		corner(healthBtn, 6)
+		healthBtn.MouseButton1Click:Connect(function()
+			local curIssues = Env.AnalyzeConfig()
+			if #curIssues == 0 then
+				Env.Notify("Config-Health", "10/10 – Keine Probleme gefunden!", "Success")
+			else
+				Env.Notify("Config-Health", #curIssues .. " Problem(e): " .. curIssues[1].Issue, "Warn", {
+					Duration = 7,
+					Actions = {
+						{
+							Label = "Alle fixen",
+							Callback = function()
+								for _, it in ipairs(curIssues) do
+									if type(it.OnFix) == "function" then
+										pcall(it.OnFix)
+									end
+								end
+								healthBtn.Text = "Health: 10/10"
+								healthBtn.TextColor3 = Colors.Success
+								refreshFeatureList()
+								Env.Notify("Config-Health", "Alle Probleme behoben!", "Success")
+							end,
+						},
+					},
+				})
+			end
+		end)
 
 		local search = Instance.new("TextBox", header)
 		search.Size = UDim2.fromOffset(230, 32)
@@ -45068,26 +45927,48 @@ do
 		FeatureListState.Open = true
 	end
 
-	function Env.ApplyProfileTemplate(templateName: string)
+	function Env.ApplyProfileTemplate(templateName: string, onlyPriority: boolean?)
 		local tpl = Env.ProfileTemplates and Env.ProfileTemplates[templateName]
-		if not tpl or type(tpl.Toggles) ~= "table" then
+		if not tpl then
 			return 0
 		end
-		local applied = 0
-		for lbl, val in pairs(tpl.Toggles) do
-			for _, w in pairs(Env.AllTogglesMap) do
-				if w and w.Label == lbl and w.Set then
-					if Env.ApplyWidgetChange(w, val, { RecordUndo = true }) then
-						applied += 1
+		local prioOn, optOn, forbOff = 0, 0, 0
+		local missing: { string } = {}
+		local function applyList(list: { string }?, desired: boolean): number
+			local count = 0
+			for _, lbl in ipairs(list or {}) do
+				local found = false
+				for _, w in pairs(Env.AllTogglesMap) do
+					if w and w.Label == lbl and w.Set then
+						found = true
+						if Env.ApplyWidgetChange(w, desired, { RecordUndo = true, Silent = true }) then
+							count += 1
+						end
+						break
 					end
 				end
+				if not found then
+					table.insert(missing, lbl)
+				end
 			end
+			return count
 		end
+		-- Reihenfolge: Forbidden zuerst aus, dann Optional (falls nicht onlyPriority), dann Priority (MUSS gewinnt)
+		if not onlyPriority then
+			forbOff = applyList(tpl.Forbidden, false)
+			optOn = applyList(tpl.Optional, true)
+		end
+		prioOn = applyList(tpl.Priority, true)
 		refreshFeatureList()
 		if Env.Notify then
-			Env.Notify(tpl.Icon .. " Preset: " .. templateName, string.format("%s (%d Features gesetzt).", tpl.Description, applied), "Success")
+			local summary = string.format("%d MUSS an, %d optional an, %d verboten aus", prioOn, optOn, forbOff)
+			if #missing > 0 then
+				Env.Notify(tpl.Icon .. " Loadout: " .. templateName, summary .. " | Fehlend: " .. table.concat(missing, ", "), "Warn")
+			else
+				Env.Notify(tpl.Icon .. " Loadout: " .. templateName, summary, "Success")
+			end
 		end
-		return applied
+		return prioOn + optOn + forbOff
 	end
 
 	-- V67: Tastaturnavigation fuer F2-Liste (Up/Down/Enter/Space/Ctrl+F/ESC)
@@ -45174,7 +46055,14 @@ do
 	Env.RegisterCleanup("V67FeatureList", Env.CloseFeatureList)
 end
 
--- V65: Bootstrap & Checksum-Status
+-- V68: Einmalige FeatureDeps-Validierung nach Widget-Registrierung
+task.defer(function()
+	if State.Running and Env.ValidateFeatureDeps then
+		pcall(Env.ValidateFeatureDeps)
+	end
+end)
+
+-- V68: Bootstrap & Checksum-Status
 do
 	if Env.Bootstrap then
 		local okBoot, bootRes = xpcall(function()
@@ -45190,7 +46078,55 @@ do
 end
 
 --[[
-Änderungen in GamePro 67.0.0 für PC
+Änderungen in GamePro 70.0.0 für PC
+
+• Bugfixes aus V69-Analyse
+  - AutoEnableDeps speichert jetzt pro Paar "always" | "never" | "ask" + Reset-Button (Env.ResetAutoEnableDeps).
+  - ToastMutes raeumt abgelaufene Eintraege in Env.Notify automatisch auf (Auto-Cleanup).
+  - ActionMacroRecording zeichnet jetzt auch in applyChange (Slider, Dropdowns, ApplyWidgetChange) sauber auf.
+
+• V70 Features
+  - Loadout-Diff-Viewer (Env.OpenLoadoutPreview): Zeigt vor dem Anwenden jedes Loadouts eine Vorschau
+    (Aktuell -> Neu mit MUSS/OPT/VER) + Buttons fuer "Uebernehmen", "Nur MUSS", "Code kopieren" und "Abbrechen".
+  - Config-Health-Score im F2-Header: Permanenter Badge ("Health: 10/10") direkt neben der Suche mit 1-Klick-Fix.
+  - Feature-Timeline-Overlay (Env.SetFeatureTimelineVisible / Env.RecordTimeline): Zeigt die letzten Aktionen
+    chronologisch in der Ecke an.
+  - Loadout-Codes (Env.ExportLoadoutCode / Env.ImportLoadoutCode): Kompakte GP70-XXXX-... Sharing-Codes mit Pruefsumme.
+
+Historie — Änderungen in GamePro 69.0.0 für PC
+
+• Bugfixes aus V68-Analyse
+  - Redundantes SoundId = nil aus Startup.LoaderStages entfernt (Typ bleibt SoundId: string?).
+  - Startup.ForceDefaults erlaubt jetzt Pro-Feld-Steuerung statt nur Alles-oder-Nichts.
+  - Env.ValidateFeatureDeps() prueft jetzt conflicts + requires und warnt auch per Toast beim Bootstrap.
+  - Env.ResetUsageSuggestions() + Button zum Zuruecksetzen von Usage-Tracking & Keybind-Vorschlaegen.
+  - Toast-Action-Buttons kollidieren nicht mehr mit Drag-to-Dismiss (clickLayer laesst ActionsRow frei, Active = true).
+
+• V69 Features
+  - Loadout-Profile (Priority / Optional / Forbidden) fuer Combat, Stealth, Farming & ESPOnly mit detailliertem Report.
+  - Feature-Dependency-Chain: requires-Pruefung mit Action-Toast ("Aktivieren" / "Immer" -> Env.AutoEnableDeps).
+  - Toast-Kategorie-Mutes (Env.ToastMutes): Rechtsklick auf einen Toast schaltet dessen Kategorie 5 Minuten stumm.
+  - Config-Health-Score (Env.AnalyzeConfig) mit 1-Klick-"Alle fixen"-Aktion im Toast.
+  - Feature-Action-Recorder (Env.StartFeatureMacroRecord / StopFeatureMacroRecord / PlayFeatureMacro).
+
+Historie — Änderungen in GamePro 68.0.0 für PC
+
+• Bugfixes aus V67-Analyse
+  - FeatureDeps auf exakte Widget-Labels korrigiert ("Anti-Fling (Physics Shield)", "Anti-Fling (V60 Detailed)",
+    "Vault / Auto-Climb (niedrige Waende)") + automatischer Self-Check Env.ValidateFeatureDeps() beim Bootstrap.
+  - Env.ApplyProfileTemplate meldet fehlende Labels transparent per Warn-Toast.
+  - Env.GetFeatureDescription() liefert automatische Fallback-Beschreibungen aus Env.ImplementedFeatures.
+  - Startup.LoaderStages nutzt wieder strict-sicheres SoundId: string? (Defaults = nil).
+  - Startup.ForceDefaultSettings = false ergaenzt, um settings.json bei Bedarf zu uebersteuern.
+
+• V68 Features
+  - Gmail-Style Toast-Aktions-Buttons (opts.Actions mit bis zu 3 klickbaren Buttons direkt im Toast).
+  - Keybind-Konflikt-Vorschlag (Env.ProposeFreeKey) & Feature-Usage-Tracking (Env.TrackUsage schlaegt nach
+    10 Aktivierungen ohne Keybind automatisch eine freie Taste per Action-Toast vor).
+  - Session-Recovery Helper (Env.TryRecoverSession) mit Verwerfen-Aktion im Toast.
+  - Neue Test-Buttons ("FeatureDeps pruefen" & "Action-Toast testen") im Settings-Bereich.
+
+Historie — Änderungen in GamePro 67.0.0 für PC
 
 • Feature-Dependency-System (Env.FeatureDeps)
   - Loest Konflikte beim Aktivieren automatisch auf (z.B. KillAura vs. Anti-Fling, SpeedMultiplier vs. FastRun,
