@@ -1,5 +1,5 @@
 --!strict
--- GamePro 72.0.0 | PC | Luau | Ein-Datei-Version für eigene bzw. autorisierte Roblox-Projekte
+-- GamePro 72.1.0 | PC | Luau | Ein-Datei-Version für eigene bzw. autorisierte Roblox-Projekte
 -- V72 Upgrade: RunUndoTransaction + 30s Auto-Abort, Redo-Order-Fix, Weighted Undo-Cost, NormalizeFeatureDeps (ConfigKey-Migration), Runtime.Log DevLogs-Fallback, Circuit-Breaker, ScriptContext.Error-Handler, Env.Commands (50+ Palette-Aktionen), Multi-Select F2 Filter-Chips, Toast-Action Icons+Hover, Getter-Cache (100ms), Batched Property Writes, Adaptive ESP-Interval, Server-Aktionen-Audit, Keybind-Matrix, Changelog-Filter, Template-Snapshots & Session-Heatmap.
 -- Als LocalScript auf dem Client einsetzen, z. B. unter StarterPlayerScripts.
 -- F2 öffnet die Funktionsliste, Strg+L die Tastaturliste und Strg+K die Suche.
@@ -43,7 +43,7 @@ type HudRegistry = { [GuiObject]: boolean }
 
 local Version = {
 	Major = 72,
-	Minor = 0,
+	Minor = 1,
 	Patch = 0,
 	Name = "GamePro",
 	Platform = "PC",
@@ -47441,8 +47441,7 @@ pcall(function()
 				return
 			end
 			if not scriptObj or string.find(tostring(scriptObj.Name), "GamePro", 1, true) then
-				pcall(Runtime.Log, "ERROR", tostring(message) .. "
-" .. tostring(trace), "ScriptContext")
+				pcall(Runtime.Log, "ERROR", tostring(message) .. "\n" .. tostring(trace), "ScriptContext")
 			end
 		end))
 	end
@@ -47481,7 +47480,14 @@ do
 end
 
 --[[
-Änderungen in GamePro 72.0.0 für PC
+Änderungen in GamePro 72.1.0 für PC (Hotfix)
+
+• Fix fuer Compile-Fehler (':1: attempt to call a nil value' beim loadstring-Laden)
+  - Ursache: In Zeile 47444 (ScriptContext.Error Handler) stand ein echter Zeilenumbruch in einem String-Literal
+    statt '\n'. Dadurch gab loadstring() nil zurueck und loadstring(...)() brach mit 'attempt to call a nil value' ab.
+  - Fix: String-Literal auf '\n' korrigiert und vollstaendigen Lexer-, Klammer- und Block-Check ueber alle 47.750+ Zeilen bestanden.
+
+Historie — Änderungen in GamePro 72.0.0 für PC
 
 • Kritische Bugfixes aus V71-Analyse
   - ActiveUndoTx-Leak behoben: Env.RunUndoTransaction(label, fn) + 30s Auto-Abort-Watchdog + StartedAt.
