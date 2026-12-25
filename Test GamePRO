@@ -1,6 +1,6 @@
 --!strict
--- GamePro 70.1.0 | PC | Luau | Ein-Datei-Version für eigene bzw. autorisierte Roblox-Projekte
--- V70 Upgrade: Loadout-Diff-Viewer (Vorschau + Nur-MUSS), Config-Health-Score im F2-Header, Feature-Timeline-Overlay, Loadout-Share-Codes (GP70-...), AutoEnableDeps (always/never/ask + Reset), ToastMutes Auto-Cleanup & ActionMacro-Hook in applyChange.
+-- GamePro 72.0.0 | PC | Luau | Ein-Datei-Version für eigene bzw. autorisierte Roblox-Projekte
+-- V72 Upgrade: RunUndoTransaction + 30s Auto-Abort, Redo-Order-Fix, Weighted Undo-Cost, NormalizeFeatureDeps (ConfigKey-Migration), Runtime.Log DevLogs-Fallback, Circuit-Breaker, ScriptContext.Error-Handler, Env.Commands (50+ Palette-Aktionen), Multi-Select F2 Filter-Chips, Toast-Action Icons+Hover, Getter-Cache (100ms), Batched Property Writes, Adaptive ESP-Interval, Server-Aktionen-Audit, Keybind-Matrix, Changelog-Filter, Template-Snapshots & Session-Heatmap.
 -- Als LocalScript auf dem Client einsetzen, z. B. unter StarterPlayerScripts.
 -- F2 öffnet die Funktionsliste, Strg+L die Tastaturliste und Strg+K die Suche.
 -- Rechte Strg- oder Umschalttaste öffnet das Menü. Ende setzt zurück, Entf beendet die Sitzung.
@@ -42,8 +42,8 @@ type HudRegistry = { [GuiObject]: boolean }
 -- ============================================================================
 
 local Version = {
-	Major = 70,
-	Minor = 1,
+	Major = 72,
+	Minor = 0,
 	Patch = 0,
 	Name = "GamePro",
 	Platform = "PC",
@@ -2143,15 +2143,58 @@ local State = {
 }
 
 local Runtime = {}
--- V70.1 Defensive Function Guards (verhindert 'attempt to call a nil value' bei fruehen Aufrufen)
+-- V72 Defensive Function Guards (verhindert 'attempt to call a nil value', inkl. DevLogs-Fallback & ToastMutes Auto-Pruner)
 do
 	local function __noop() end
+	Runtime.Finite = Runtime.Finite or function(v)
+		return type(v) == "number" and v == v and math.abs(v) < math.huge
+	end
+	Runtime.Round = Runtime.Round or function(n, d)
+		local m = 10 ^ (d or 0)
+		return math.floor(n * m + 0.5) / m
+	end
+	Runtime.ToggleAllowed = Runtime.ToggleAllowed or function(r, v, s)
+		return not (v and r and s)
+	end
+	if type(Runtime.Log) ~= "function" then
+		function Runtime.Log(level, msg, category)
+			local lv = tostring(level or "INFO")
+			local tx = tostring(msg or "")
+			local cat = tostring(category or "Runtime")
+			warn(string.format("[GamePro][%s][%s] %s", cat, lv, tx))
+			if type(Env.DevLogs) == "table" then
+				table.insert(Env.DevLogs, 1, {
+					Time = os.date("%H:%M:%S"),
+					Severity = lv,
+					Message = "[" .. cat .. "] " .. tx,
+				})
+				while #Env.DevLogs > (CONSTANTS.DEVLOGS_MAX or 120) do
+					table.remove(Env.DevLogs)
+				end
+			end
+		end
+	end
+	Runtime.ValidateWidgetValue = Runtime.ValidateWidgetValue or function()
+		return true
+	end
 	Env.Notify = Env.Notify or function(title, msg, sev)
 		warn(string.format("[GamePro][%s] %s: %s", tostring(sev or "Info"), tostring(title or ""), tostring(msg or "")))
 	end
 	Env.SyncToggleVisual = Env.SyncToggleVisual or __noop
 	Env.SyncSliderVisual = Env.SyncSliderVisual or __noop
 	Env.RecordRecentFeature = Env.RecordRecentFeature or __noop
+	-- Bug 6 Fix: Unabhaengiger ToastMutes Auto-Pruner (alle 20s)
+	task.spawn(function()
+		while State.Running do
+			task.wait(20)
+			local now = os.clock()
+			for cat, untilT in pairs(Env.ToastMutes or {}) do
+				if type(untilT) ~= "number" or untilT <= now then
+					Env.ToastMutes[cat] = nil
+				end
+			end
+		end
+	end)
 end
 -- SHA-256 integrity check for local configuration data.
 do
@@ -2976,6 +3019,69 @@ function Runtime.InstallMovement(Env, State)
 			end
 		end
 	end
+	-- V72: Multi-Widget Undo/Redo Transaktionen mit RunUndoTransaction, 30s Auto-Abort, Redo-Order-Fix & Weighted Undo-Cost
+	Env.ActiveUndoTx = nil :: { Label: string, Items: { any }, StartedAt: number }?
+	local function undoEntryCost(entry: any): number
+		if entry and entry.IsTransaction and type(entry.Items) == "table" then
+			return math.max(1, #entry.Items)
+		end
+		return 1
+	end
+	local function pruneUndoStack(stack: { any })
+		local maxEntries = (CONSTANTS and CONSTANTS.UNDO_STACK_MAX) or 30
+		local maxCost = maxEntries * 10
+		local totalCost = 0
+		for _, e in ipairs(stack) do
+			totalCost += undoEntryCost(e)
+		end
+		while #stack > maxEntries or (#stack > 1 and totalCost > maxCost) do
+			local removed = table.remove(stack, 1)
+			totalCost -= undoEntryCost(removed)
+		end
+	end
+	function Env.BeginUndoTransaction(label: string)
+		Env.ActiveUndoTx = { Label = tostring(label or "Aktion"), Items = {}, StartedAt = os.clock() }
+	end
+	function Env.EndUndoTransaction()
+		local tx = Env.ActiveUndoTx
+		Env.ActiveUndoTx = nil
+		if not tx or #tx.Items == 0 then
+			return false
+		end
+		Env.SliderUndoStack = Env.SliderUndoStack or {}
+		Env.SliderRedoStack = Env.SliderRedoStack or {}
+		table.clear(Env.SliderRedoStack)
+		table.insert(Env.SliderUndoStack, {
+			IsTransaction = true,
+			Label = string.format("%s (%d)", tx.Label, #tx.Items),
+			Items = tx.Items,
+		})
+		pruneUndoStack(Env.SliderUndoStack)
+		return true
+	end
+	function Env.RunUndoTransaction(label: string, fn: () -> ()): (boolean, any)
+		if type(fn) ~= "function" then
+			return false, "invalid_fn"
+		end
+		Env.BeginUndoTransaction(label)
+		local ok, err = xpcall(fn, debug.traceback)
+		local committed = Env.EndUndoTransaction()
+		if not ok then
+			Runtime.Log("WARN", "Undo-Tx fehlgeschlagen: " .. tostring(err), "UndoTx")
+			return false, err
+		end
+		return true, committed
+	end
+	task.spawn(function()
+		while State.Running do
+			task.wait(5)
+			local tx = Env.ActiveUndoTx
+			if tx and tx.StartedAt and (os.clock() - tx.StartedAt) > 30 then
+				warn("[GamePro] Undo-Tx '" .. tostring(tx.Label) .. "' wurde nach 30s verworfen.")
+				Env.ActiveUndoTx = nil
+			end
+		end
+	end)
 	function Env.RecordWidgetUndo(widget, beforeVal)
 		if not widget or not widget.Get or not widget.Set or beforeVal == nil then
 			return false
@@ -2984,20 +3090,22 @@ function Runtime.InstallMovement(Env, State)
 		if not okCur or curVal == beforeVal then
 			return false
 		end
-		Env.SliderUndoStack = Env.SliderUndoStack or {}
-		Env.SliderRedoStack = Env.SliderRedoStack or {}
-		table.clear(Env.SliderRedoStack)
-		table.insert(Env.SliderUndoStack, {
+		local item = {
 			Label = tostring(widget.Label or widget.ConfigKey or "Slider"),
 			Prev = beforeVal,
 			Widget = widget,
 			Get = widget.Get,
 			Set = widget.Set,
-		})
-		local limit = (CONSTANTS and CONSTANTS.UNDO_STACK_MAX) or 30
-		while #Env.SliderUndoStack > limit do
-			table.remove(Env.SliderUndoStack, 1)
+		}
+		if Env.ActiveUndoTx then
+			table.insert(Env.ActiveUndoTx.Items, item)
+			return true
 		end
+		Env.SliderUndoStack = Env.SliderUndoStack or {}
+		Env.SliderRedoStack = Env.SliderRedoStack or {}
+		table.clear(Env.SliderRedoStack)
+		table.insert(Env.SliderUndoStack, item)
+		pruneUndoStack(Env.SliderUndoStack)
 		return true
 	end
 	Env.RecordSliderUndo = Env.RecordWidgetUndo
@@ -3012,6 +3120,39 @@ function Runtime.InstallMovement(Env, State)
 				Env.Notify("Verlauf", "Keine Aenderung verfuegbar.", "History")
 			end
 			return false
+		end
+		if entry.IsTransaction and type(entry.Items) == "table" then
+			local appliedCount = 0
+			local function applySub(sub: any)
+				local okG, now = pcall(sub.Get)
+				if okG and now ~= nil then
+					local okA, resA = pcall(Env.ApplyWidgetChange, sub.Widget or sub, sub.Prev, { Silent = true, History = true })
+					if okA and resA ~= false then
+						sub.Prev = now
+						appliedCount += 1
+					end
+				end
+			end
+			-- Bug 2 Fix: Redo = vorwaerts (1..N), Undo = rueckwaerts (N..1)
+			if redo then
+				for i = 1, #entry.Items do
+					applySub(entry.Items[i])
+				end
+			else
+				for i = #entry.Items, 1, -1 do
+					applySub(entry.Items[i])
+				end
+			end
+			if appliedCount == 0 then
+				table.insert(src, entry)
+				return false
+			end
+			table.insert(dst, entry)
+			pruneUndoStack(dst)
+			if not Env.Testing and Env.Notify then
+				Env.Notify(redo and "Wiederholt" or "Rueckgaengig", entry.Label, "History")
+			end
+			return true
 		end
 		local okG, now = pcall(entry.Get)
 		if not okG or now == nil then
@@ -3079,13 +3220,19 @@ function Runtime.InstallMovement(Env, State)
 		if not ok or result == false then
 			local name = tostring(widget.Label or widget.ConfigKey or "Widget")
 			local reason = (not ok) and tostring(result) or "abgelehnt"
+			if not ok and not Env.Testing and Env.RecordWidgetFailure then
+				Env.RecordWidgetFailure(widget, reason)
+			end
 			if not Env.Testing then
-				Runtime.Log("WARN", name .. " konnte nicht gesetzt werden (" .. reason .. ").")
+				Runtime.Log("WARN", name .. " konnte nicht gesetzt werden (" .. reason .. ").", "Widget")
 				if opts.NotifyOnFail and Env.Notify then
 					pcall(Env.Notify, "GamePro", name .. ": Aenderung fehlgeschlagen.", "Warn")
 				end
 			end
 			return false, reason
+		end
+		if Env._widgetFailures and Env._widgetFailures[widget] then
+			Env._widgetFailures[widget] = nil
 		end
 		local afterVal = value
 		if widget.Get then
@@ -3118,14 +3265,8 @@ function Runtime.InstallMovement(Env, State)
 		end
 		local changed = (beforeVal == missing) or (afterVal ~= beforeVal)
 		if changed then
-			if Env.ActionMacroRecording and not Env.ImportBusy and not Env.Disarming then
-				table.insert(Env.ActionMacroBuffer, {
-					Widget = widget,
-					ConfigKey = widget.ConfigKey or widget.Label,
-					Value = afterVal,
-					Delay = 0.04,
-					Time = os.clock(),
-				})
+			if Env.ActionMacroRecording and not Env.ImportBusy and not Env.Disarming and Env.PushMacroStep then
+				Env.PushMacroStep(widget, afterVal)
 			end
 			if not opts.Silent and not Env.ImportBusy and not Env.Disarming and Env.RecordTimeline then
 				Env.RecordTimeline(tostring(widget.Label or widget.ConfigKey or "Feature"), afterVal)
@@ -3809,9 +3950,12 @@ end
 function Runtime.Traceback(err)
 	return debug.traceback(tostring(err), 2)
 end
-function Runtime.Log(severity, message)
+function Runtime.Log(severity, message, category)
 	local sev = string.upper(tostring(severity or "INFO"))
 	local msg = tostring(message or "")
+	if type(category) == "string" and category ~= "" then
+		msg = "[" .. category .. "] " .. msg
+	end
 	if Env.LocalText then
 		msg = Env.LocalText(msg)
 	end
@@ -4667,45 +4811,243 @@ function Env.GetFeatureDescription(label: string, configKey: string?): string
 	return "Keine Beschreibung verfuegbar."
 end
 
-function Env.ValidateFeatureDeps()
-	local knownLabels: { [string]: boolean } = {}
-	for _, w in pairs(Env.AllTogglesMap) do
-		if w and type(w.Label) == "string" then
-			knownLabels[w.Label] = true
+-- V72: Dual-Mode Registry + NormalizeFeatureDeps + Circuit-Breaker + Performance (D1-D3) + Server-Audit (E1)
+Env._widgetFailures = setmetatable({}, { __mode = "k" })
+Env._circuitBroken = {} :: { { Widget: any, OrigSet: any } }
+Env._getterCache = setmetatable({}, { __mode = "k" })
+Env._pendingWrites = {} :: { [any]: { [string]: any } }
+Env.ServerActions = {
+	total = 0,
+	ok = 0,
+	rejected = 0,
+	rate_limited = 0,
+	last_error = nil :: string?,
+}
+Env.TemplateSnapshots = {} :: { { Name: string, Time: string, Data: string } }
+
+function Env.RecordServerAction(success: boolean, isRateLimit: boolean?, errMsg: string?)
+	local sa = Env.ServerActions
+	sa.total += 1
+	if success then
+		sa.ok += 1
+	else
+		sa.rejected += 1
+		if isRateLimit then
+			sa.rate_limited += 1
+		end
+		sa.last_error = errMsg and tostring(errMsg) or sa.last_error
+	end
+end
+
+function Env.RecordWidgetFailure(widget: any, reason: string?)
+	if type(widget) ~= "table" or type(widget.Set) ~= "function" then
+		return
+	end
+	local count = (Env._widgetFailures[widget] or 0) + 1
+	Env._widgetFailures[widget] = count
+	if count >= 5 and not widget._circuitOpen then
+		widget._circuitOpen = true
+		local origSet = widget.Set
+		table.insert(Env._circuitBroken, { Widget = widget, OrigSet = origSet })
+		widget.Set = function()
+			return false, "circuit_breaker_open"
+		end
+		Runtime.Log("ERROR", string.format("Circuit-Breaker geoeffnet fuer '%s' (%s)", tostring(widget.Label or "?"), tostring(reason or "")), "CircuitBreaker")
+		if Env.Notify then
+			Env.Notify("Widget deaktiviert", string.format("'%s' schlaegt wiederholt fehl. Temporar gesperrt.", tostring(widget.Label or "?")), "Error")
 		end
 	end
+end
+
+function Env.ResetWidgetCircuitBreakers(): number
+	local n = 0
+	for _, entry in ipairs(Env._circuitBroken) do
+		if entry.Widget then
+			entry.Widget.Set = entry.OrigSet
+			entry.Widget._circuitOpen = nil
+			Env._widgetFailures[entry.Widget] = nil
+			n += 1
+		end
+	end
+	table.clear(Env._circuitBroken)
+	if Env.Notify and not Env.Testing then
+		Env.Notify("Circuit-Breaker", n .. " gesperrte Widgets wieder freigegeben.", "Info")
+	end
+	return n
+end
+
+-- D1: Widget-Getter-Cache (100ms Default-TTL)
+function Env.GetWidgetValueCached(widget: any, ttl: number?): any
+	if not widget or type(widget.Get) ~= "function" then
+		return nil
+	end
+	local win = ttl or 0.1
+	local now = os.clock()
+	local cached = Env._getterCache[widget]
+	if cached and (now - cached.at) < win then
+		return cached.val
+	end
+	local ok, val = pcall(widget.Get)
+	if ok then
+		Env._getterCache[widget] = { val = val, at = now }
+		return val
+	end
+	return nil
+end
+
+-- D2: Batched Property Writes (gesammelt pro Frame, ausgefuehrt im Heartbeat)
+function Env.QueueWrite(entity: any, prop: string, value: any)
+	if not entity or type(prop) ~= "string" then
+		return
+	end
+	local bucket = Env._pendingWrites[entity]
+	if not bucket then
+		bucket = {}
+		Env._pendingWrites[entity] = bucket
+	end
+	bucket[prop] = value
+end
+
+function Env.FlushQueuedWrites(): number
+	local count = 0
+	for entity, writes in pairs(Env._pendingWrites) do
+		for prop, value in pairs(writes) do
+			pcall(function()
+				entity[prop] = value
+			end)
+			count += 1
+		end
+		Env._pendingWrites[entity] = nil
+	end
+	return count
+end
+
+-- D3: Adaptive ESP-Intervall Berechnung basierend auf Live-FPS
+function Env.ComputeESPInterval(): number
+	local dt = (Runtime and Runtime.LastFrameTime) or 0.016
+	local fps = 1 / math.max(dt, 0.001)
+	if fps < 40 then
+		return 50 -- 20 Hz
+	elseif fps < 55 then
+		return 25 -- 40 Hz
+	else
+		return 10 -- 100 Hz
+	end
+end
+
+-- V71/V72: ConfigKey-stabile Feature-Aufloesung (akzeptiert ConfigKey ODER Label; i18n-sicher)
+function Env.GetCanonicalFeatureKey(w: any): string
+	if type(w) == "table" then
+		return tostring(w.ConfigKey or w.Label or "")
+	end
+	return tostring(w or "")
+end
+
+function Env.ResolveWidgetByAnyKey(key: string): any
+	return Env.ResolveFeatureWidget(key)
+end
+
+function Env.ResolveConfigKey(key: string): string
+	local w = Env.ResolveFeatureWidget(key)
+	return w and (w.ConfigKey or w.Label) or key
+end
+
+function Env.NormalizeFeatureDeps(): number
+	if type(Env.FeatureDeps) ~= "table" then
+		return 0
+	end
+	local migrated = 0
+	local rebuilt: { [string]: any } = {}
+	for featureKey, dep in pairs(Env.FeatureDeps) do
+		local newKey = Env.ResolveConfigKey(featureKey)
+		if newKey ~= featureKey then
+			migrated += 1
+		end
+		if type(dep.requires) == "table" then
+			for i, r in ipairs(dep.requires) do
+				dep.requires[i] = Env.ResolveConfigKey(r)
+			end
+		end
+		if type(dep.conflicts) == "table" then
+			for i, c in ipairs(dep.conflicts) do
+				dep.conflicts[i] = Env.ResolveConfigKey(c)
+			end
+		end
+		rebuilt[newKey] = dep
+	end
+	Env.FeatureDeps = rebuilt
+	return migrated
+end
+Env.MigrateOldRegistryKeys = Env.NormalizeFeatureDeps
+
+function Env.ResolveFeatureWidget(id: string): any
+	if type(id) ~= "string" or id == "" then
+		return nil
+	end
+	local direct = Env.AllTogglesMap[id] or Env.AllSlidersMap[id] or Env.AllDropdownsMap[id]
+	if direct then
+		return direct
+	end
+	for _, w in pairs(Env.AllTogglesMap) do
+		if w and (w.Label == id or w.ConfigKey == id) then
+			return w
+		end
+	end
+	for _, w in pairs(Env.AllSlidersMap) do
+		if w and (w.Label == id or w.ConfigKey == id) then
+			return w
+		end
+	end
+	return nil
+end
+
+function Env.GetFeatureDep(widgetOrLabel: any): any
+	if not Env.FeatureDeps then
+		return nil
+	end
+	if type(widgetOrLabel) == "table" then
+		return Env.FeatureDeps[widgetOrLabel.ConfigKey] or Env.FeatureDeps[widgetOrLabel.Label]
+	end
+	return Env.FeatureDeps[tostring(widgetOrLabel)]
+end
+
+function Env.ValidateFeatureDeps()
 	local missing = {}
-	for label, dep in pairs(Env.FeatureDeps or {}) do
-		if not knownLabels[label] then
-			table.insert(missing, "FEATURE: " .. label)
+	for keyOrLabel, dep in pairs(Env.FeatureDeps or {}) do
+		if not Env.ResolveFeatureWidget(keyOrLabel) then
+			table.insert(missing, "FEATURE: " .. keyOrLabel)
 		end
 		for _, conflict in ipairs(dep.conflicts or {}) do
-			if not knownLabels[conflict] then
-				table.insert(missing, "CONFLICT: " .. conflict .. " (in " .. label .. ")")
+			if not Env.ResolveFeatureWidget(conflict) then
+				table.insert(missing, "CONFLICT: " .. conflict .. " (in " .. keyOrLabel .. ")")
 			end
 		end
 		for _, req in ipairs(dep.requires or {}) do
-			if not knownLabels[req] then
-				table.insert(missing, "REQUIRES: " .. req .. " (in " .. label .. ")")
+			if not Env.ResolveFeatureWidget(req) then
+				table.insert(missing, "REQUIRES: " .. req .. " (in " .. keyOrLabel .. ")")
 			end
 		end
 	end
 	if #missing > 0 then
-		warn("[GamePro] FeatureDeps: " .. #missing .. " Labels nicht gefunden:")
+		warn("[GamePro] FeatureDeps: " .. #missing .. " Referenzen nicht gefunden:")
 		for _, m in ipairs(missing) do
 			warn("  - " .. m)
 		end
 		if not Env.Testing and Env.Notify then
-			Env.Notify("FeatureDeps-Check", #missing .. " Labels nicht gefunden – Konflikt-Erkennung teilweise inaktiv.", "Warn", { Duration = 8 })
+			Env.Notify("FeatureDeps-Check", #missing .. " Referenzen nicht gefunden – Konflikt-Erkennung teilweise inaktiv.", "Warn", { Duration = 8 })
 		end
 	end
 	return #missing == 0, missing
 end
 
-function Env.ResetAutoEnableDeps()
+function Env.ResetAutoEnableDeps(includeSuggestions: boolean?)
 	table.clear(Env.AutoEnableDeps)
+	if includeSuggestions then
+		table.clear(Env.UserDismissedSuggestion)
+		table.clear(Env.FeatureUsage)
+	end
 	if Env.Notify then
-		Env.Notify("Abhaengigkeiten", "Auto-Enable Regeln (Immer/Nie) zurueckgesetzt.", "Info")
+		Env.Notify("Abhaengigkeiten", includeSuggestions and "Auto-Enable & Vorschlaege zurueckgesetzt." or "Auto-Enable Regeln (Immer/Nie) zurueckgesetzt.", "Info")
 	end
 end
 
@@ -4717,6 +5059,39 @@ function Env.ResetUsageSuggestions()
 	end
 end
 
+-- V71: Zentraler ToastMutes-Pruner + Status-Summary
+function Env.PruneToastMutes(): number
+	Env.ToastMutes = Env.ToastMutes or {}
+	local now = os.clock()
+	local activeCount = 0
+	for sev, untilT in pairs(Env.ToastMutes) do
+		if type(untilT) ~= "number" or now >= untilT then
+			Env.ToastMutes[sev] = nil
+		else
+			activeCount += 1
+		end
+	end
+	return activeCount
+end
+
+function Env.GetActiveToastMuteSummary(): (number, string)
+	local count = Env.PruneToastMutes()
+	if count == 0 then
+		return 0, "Keine stumm"
+	end
+	local now = os.clock()
+	local maxRem = 0
+	for _, untilT in pairs(Env.ToastMutes) do
+		if untilT == math.huge then
+			return count, string.format("%d stumm (Session)", count)
+		end
+		maxRem = math.max(maxRem, untilT - now)
+	end
+	local mins = math.floor(maxRem / 60)
+	local secs = math.floor(maxRem % 60)
+	return count, string.format("%d stumm (%d:%02d)", count, mins, secs)
+end
+
 function Env.MuteToastCategory(sevName: string, seconds: number?)
 	Env.ToastMutes = Env.ToastMutes or {}
 	if not seconds or seconds <= 0 then
@@ -4726,8 +5101,26 @@ function Env.MuteToastCategory(sevName: string, seconds: number?)
 	Env.ToastMutes[sevName] = (seconds == math.huge) and math.huge or (os.clock() + seconds)
 end
 
+-- V71: Config-Health-Score mit vollstaendiger pcall-Absicherung je Widget
 function Env.AnalyzeConfig()
 	local issues = {}
+	for cfgKey, w in pairs(Env.AllTogglesMap) do
+		if type(w) == "table" and type(w.Get) == "function" then
+			local ok, val = pcall(w.Get)
+			if not ok or val == nil then
+				table.insert(issues, {
+					Feature = tostring(w.Label or cfgKey),
+					Issue = "Widget '" .. tostring(w.Label or cfgKey) .. "' antwortet nicht (Getter-Fehler)",
+					Fix = "Ignorieren / neu initialisieren",
+					OnFix = function()
+						if type(w.SetVisual) == "function" then
+							pcall(w.SetVisual, false)
+						end
+					end,
+				})
+			end
+		end
+	end
 	if State.AimAssist and (State.AimFOV or 0) < 30 then
 		table.insert(issues, {
 			Feature = "Enable Zielkamera",
@@ -4747,11 +5140,9 @@ function Env.AnalyzeConfig()
 			Issue = "ESP aktiv, aber kein Element (Box/Name/Skeleton/Chams) an",
 			Fix = "Box aktivieren",
 			OnFix = function()
-				for _, w in pairs(Env.AllTogglesMap) do
-					if w and w.Label == "Box" and w.Set then
-						Env.ApplyWidgetChange(w, true, { Silent = true })
-						break
-					end
+				local w = Env.ResolveFeatureWidget("Box")
+				if w and w.Set then
+					Env.ApplyWidgetChange(w, true, { Silent = true })
 				end
 			end,
 		})
@@ -4762,23 +5153,94 @@ function Env.AnalyzeConfig()
 			Issue = "Zielvorschau ohne Target HUD aktiv",
 			Fix = "Show Target HUD aktivieren",
 			OnFix = function()
-				for _, w in pairs(Env.AllTogglesMap) do
-					if w and w.Label == "Show Target HUD" and w.Set then
-						Env.ApplyWidgetChange(w, true, { Silent = true })
-						break
-					end
+				local w = Env.ResolveFeatureWidget("Show Target HUD")
+				if w and w.Set then
+					Env.ApplyWidgetChange(w, true, { Silent = true })
 				end
 			end,
 		})
 	end
+	for keyOrLabel, dep in pairs(Env.FeatureDeps or {}) do
+		local wMain = Env.ResolveFeatureWidget(keyOrLabel)
+		if wMain and wMain.Get then
+			local okM, isOn = pcall(wMain.Get)
+			if okM and isOn == true then
+				for _, cKey in ipairs(dep.conflicts or {}) do
+					local wConf = Env.ResolveFeatureWidget(cKey)
+					if wConf and wConf.Get then
+						local okC, cOn = pcall(wConf.Get)
+						if okC and cOn == true then
+							table.insert(issues, {
+								Feature = tostring(wMain.Label or keyOrLabel),
+								Issue = "Konflikt aktiv: " .. tostring(wMain.Label) .. " + " .. tostring(wConf.Label),
+								Fix = tostring(wConf.Label) .. " deaktivieren",
+								OnFix = function()
+									Env.ApplyWidgetChange(wConf, false, { Silent = true })
+								end,
+							})
+						end
+					end
+				end
+			end
+		end
+	end
+	-- V72 E1: Server-Aktionen-Audit pruefen
+	if Env.ServerActions and Env.ServerActions.total >= 5 then
+		local rejPct = math.floor((Env.ServerActions.rejected / Env.ServerActions.total) * 100 + 0.5)
+		if rejPct >= 35 and not State.SafeMode then
+			table.insert(issues, {
+				Feature = "Server-Audit",
+				Issue = string.format("Server lehnt %d%% der Aktionen ab – Safe Mode empfohlen", rejPct),
+				Fix = "Safe Mode aktivieren",
+				OnFix = function()
+					if Env.EnforceSafeMode then
+						Env.EnforceSafeMode(true)
+					end
+				end,
+			})
+		end
+	end
 	return issues
+end
+
+-- V71: Action-Recorder mit Cap (200), 150ms Slider-Debounce, Speed/Pause/Loop-Player
+local MAX_MACRO_STEPS = 200
+Env.ActionMacroPlaying = false
+Env.ActionMacroPaused = false
+Env.ActionMacroSpeed = 1.0
+Env.ActionMacroLoop = false
+
+function Env.PushMacroStep(widget: any, value: any)
+	if not Env.ActionMacroRecording or not widget then
+		return
+	end
+	local now = os.clock()
+	local cfgKey = Env.GetCanonicalFeatureKey(widget)
+	local buf = Env.ActionMacroBuffer
+	local last = buf[#buf]
+	if last and last.ConfigKey == cfgKey and widget.Kind == "slider" and (now - (last.Time or 0)) <= 0.15 then
+		last.Value = value
+		last.Time = now
+		return
+	end
+	local delaySec = last and math.clamp(now - (last.Time or now), 0.03, 1.5) or 0.04
+	if #buf >= MAX_MACRO_STEPS then
+		table.remove(buf, 1)
+	end
+	table.insert(buf, {
+		Widget = widget,
+		ConfigKey = cfgKey,
+		Value = value,
+		Delay = delaySec,
+		Time = now,
+	})
 end
 
 function Env.StartFeatureMacroRecord()
 	Env.ActionMacroRecording = true
 	table.clear(Env.ActionMacroBuffer)
 	if Env.Notify then
-		Env.Notify("Action-Recorder", "Aufnahme gestartet – schalte jetzt Features um.", "Info")
+		Env.Notify("Action-Recorder", "Aufnahme gestartet (max " .. MAX_MACRO_STEPS .. " Schritte, Slider debounced).", "Info")
 	end
 end
 
@@ -4792,7 +5254,23 @@ function Env.StopFeatureMacroRecord(name: string?)
 	return #Env.ActionMacroBuffer
 end
 
-function Env.PlayFeatureMacro(name: string?)
+function Env.StopFeatureMacro()
+	Env.ActionMacroPlaying = false
+	Env.ActionMacroPaused = false
+end
+
+function Env.TogglePauseFeatureMacro()
+	if not Env.ActionMacroPlaying then
+		return false
+	end
+	Env.ActionMacroPaused = not Env.ActionMacroPaused
+	if Env.Notify then
+		Env.Notify("Action-Recorder", Env.ActionMacroPaused and "Macro pausiert." or "Macro fortgesetzt.", "Info")
+	end
+	return Env.ActionMacroPaused
+end
+
+function Env.PlayFeatureMacro(name: string?, opts: { Speed: number?, Loop: boolean? }?)
 	local slot = name or "QuickMacro"
 	local steps = Env.ActionMacros and Env.ActionMacros[slot]
 	if not steps or #steps == 0 then
@@ -4801,18 +5279,34 @@ function Env.PlayFeatureMacro(name: string?)
 		end
 		return 0
 	end
+	local speed = (opts and opts.Speed) or Env.ActionMacroSpeed or 1.0
+	local loopMode = (opts and opts.Loop ~= nil) and opts.Loop or (Env.ActionMacroLoop == true)
+	Env.ActionMacroPlaying = true
+	Env.ActionMacroPaused = false
 	task.spawn(function()
-		for _, step in ipairs(steps) do
-			if not State.Running then
-				break
-			end
-			if step.Widget and step.Widget.Set then
-				Env.ApplyWidgetChange(step.Widget, step.Value, { Silent = true })
-			end
-			task.wait(step.Delay or 0.04)
-		end
-		if Env.Notify then
-			Env.Notify("Action-Recorder", string.format("Macro '%s' (%d Schritte) ausgefuehrt.", slot, #steps), "Success")
+		repeat
+			Env.RunUndoTransaction("Macro: " .. slot, function()
+				for _, step in ipairs(steps) do
+					if not State.Running or not Env.ActionMacroPlaying then
+						break
+					end
+					while Env.ActionMacroPaused and Env.ActionMacroPlaying and State.Running do
+						task.wait(0.05)
+					end
+					if not State.Running or not Env.ActionMacroPlaying then
+						break
+					end
+					local w = step.Widget or Env.ResolveFeatureWidget(step.ConfigKey)
+					if w and w.Set then
+						Env.ApplyWidgetChange(w, step.Value, { Silent = true, RecordUndo = true })
+					end
+					task.wait(math.max(0.015, (step.Delay or 0.04) / math.max(speed, 0.25)))
+				end
+			end)
+		until not loopMode or not Env.ActionMacroPlaying or not State.Running
+		Env.ActionMacroPlaying = false
+		if Env.Notify and not Env.Testing then
+			Env.Notify("Action-Recorder", string.format("Macro '%s' (%d Schritte, %.1fx) fertig.", slot, #steps, speed), "Success")
 		end
 	end)
 	return #steps
@@ -4877,14 +5371,38 @@ function Env.TryRecoverSession()
 		return false
 	end
 	Env.RecoveredSession = obj
+	local activeToggles = {}
+	if type(obj.Toggles) == "table" then
+		for k, v in pairs(obj.Toggles) do
+			if v == true then
+				table.insert(activeToggles, tostring(k))
+			end
+		end
+	end
 	if Env.Notify then
 		Env.Notify(
 			"Session-Recovery",
-			"Nicht gespeicherte Sitzung gefunden. Wiederherstellen oder verwerfen?",
+			string.format("Vorherige Sitzung (%d Features aktiv). Wiederherstellen?", #activeToggles),
 			"Recovery",
 			{
-				Duration = 7,
+				Duration = 8,
 				Actions = {
+					{
+						Label = "Wiederherstellen",
+						Callback = function()
+							if Env.ImportProfile then
+								Env.ImportProfile(raw)
+							end
+							pcall(Exec.SafeDelFile, Exec.UnsavedRecoveryFile)
+						end,
+					},
+					{
+						Label = "Diff zeigen",
+						Callback = function()
+							local sample = #activeToggles > 0 and table.concat(activeToggles, ", "):sub(1, 140) or "Keine aktiven Toggles"
+							Env.Notify("Recovery-Diff", sample, "Info", { Duration = 7 })
+						end,
+					},
 					{
 						Label = "Verwerfen",
 						Callback = function()
@@ -5885,7 +6403,7 @@ function Env.RecordTimeline(label: string, value: any)
 		Active = active,
 		Detail = detail,
 	})
-	while #Env.FeatureTimeline > 25 do
+	while #Env.FeatureTimeline > 200 do
 		table.remove(Env.FeatureTimeline)
 	end
 	if Env.FeatureTimelineVisible then
@@ -5999,60 +6517,720 @@ local function quickTag4(s: string): string
 	return string.format("%04X", h)
 end
 
+-- V71: Loadout-Codes mit Version, Schema, SHA-256-Signatur (8 Hex) & GP70-Rueckwaertskompatibilitaet
+local function sha8(s: string): string
+	if Runtime and type(Runtime.SHA256) == "function" then
+		local ok, d = pcall(Runtime.SHA256, s)
+		if ok and type(d) == "string" and #d >= 8 then
+			return string.upper(d:sub(1, 8))
+		end
+	end
+	return quickTag4(s) .. quickTag4(string.reverse(s))
+end
+
+local function normalizeKeyList(list: { string }?): { string }
+	local out = {}
+	for _, entry in ipairs(list or {}) do
+		local w = Env.ResolveFeatureWidget and Env.ResolveFeatureWidget(entry)
+		table.insert(out, w and Env.GetCanonicalFeatureKey(w) or tostring(entry))
+	end
+	return out
+end
+
 function Env.ExportLoadoutCode(templateName: string): string?
 	local tpl = Env.ProfileTemplates and Env.ProfileTemplates[templateName]
 	if not tpl then
 		return nil
 	end
 	local ok, json = pcall(Svc.Http.JSONEncode, Svc.Http, {
+		V = Version.Major,
+		S = 1,
 		N = templateName,
 		I = tpl.Icon or "★",
-		P = tpl.Priority or {},
-		O = tpl.Optional or {},
-		F = tpl.Forbidden or {},
+		P = normalizeKeyList(tpl.Priority),
+		O = normalizeKeyList(tpl.Optional),
+		F = normalizeKeyList(tpl.Forbidden),
 	})
 	if not ok or type(json) ~= "string" then
 		return nil
 	end
 	local b64 = b64Encode(json)
-	local code = "GP70-" .. quickTag4(b64) .. "-" .. b64
+	local code = "GP71-" .. sha8(b64) .. "-" .. b64
 	if Exec and Exec.Copy then
 		Exec.Copy(code)
 	end
-	if Env.Notify then
-		Env.Notify("Loadout-Code", templateName .. " kopiert (" .. #code .. " Zeichen).", "Save")
+	if Env.Notify and not Env.Testing then
+		Env.Notify("Loadout-Code V71", templateName .. " kopiert (SHA-signiert, " .. #code .. " Zeichen).", "Save")
 	end
 	return code
 end
 
-function Env.ImportLoadoutCode(code: string): (boolean, string)
+function Env.ImportLoadoutCode(code: string, onlyCompatible: boolean?): (boolean, string, number?)
 	if type(code) ~= "string" then
-		return false, "invalid_input"
+		return false, "invalid_input", 0
 	end
-	local tag, b64 = code:match("^%s*GP70%-([%x][%x][%x][%x])%-(.+)%s*$")
-	if not tag or not b64 or quickTag4(b64) ~= string.upper(tag) then
-		if Env.Notify then
-			Env.Notify("Loadout-Import", "Ungueltiger Loadout-Code oder Pruefsumme falsch.", "Error")
+	local b64 = nil
+	local sig71, body71 = code:match("^%s*GP71%-([%x][%x][%x][%x][%x][%x][%x][%x])%-(.+)%s*$")
+	if sig71 and body71 then
+		if sha8(body71) ~= string.upper(sig71) then
+			if Env.Notify and not Env.Testing then
+				Env.Notify("Loadout-Import", "SHA-256 Signatur ungueltig.", "Error")
+			end
+			return false, "checksum_failed", 0
 		end
-		return false, "checksum_failed"
+		b64 = body71
+	else
+		local tag70, body70 = code:match("^%s*GP70%-([%x][%x][%x][%x])%-(.+)%s*$")
+		if not tag70 or not body70 or quickTag4(body70) ~= string.upper(tag70) then
+			if Env.Notify and not Env.Testing then
+				Env.Notify("Loadout-Import", "Ungueltiger Loadout-Code oder Pruefsumme falsch.", "Error")
+			end
+			return false, "checksum_failed", 0
+		end
+		b64 = body70
 	end
 	local ok, obj = pcall(Svc.Http.JSONDecode, Svc.Http, b64Decode(b64))
 	if not ok or type(obj) ~= "table" or type(obj.N) ~= "string" then
-		return false, "decode_failed"
+		return false, "decode_failed", 0
+	end
+	local unknownCount = 0
+	local function filterList(rawList: any): { string }
+		local res = {}
+		if type(rawList) ~= "table" then
+			return res
+		end
+		for _, k in ipairs(rawList) do
+			local w = Env.ResolveFeatureWidget and Env.ResolveFeatureWidget(tostring(k))
+			if w then
+				table.insert(res, Env.GetCanonicalFeatureKey(w))
+			else
+				unknownCount += 1
+				if not onlyCompatible then
+					table.insert(res, tostring(k))
+				end
+			end
+		end
+		return res
 	end
 	Env.ProfileTemplates[obj.N] = {
 		Icon = tostring(obj.I or "★"),
 		Category = "Imported",
-		Description = "Importiertes Loadout",
-		Priority = type(obj.P) == "table" and obj.P or {},
-		Optional = type(obj.O) == "table" and obj.O or {},
-		Forbidden = type(obj.F) == "table" and obj.F or {},
+		Description = "Importiertes Loadout (Schema " .. tostring(obj.S or 0) .. ")",
+		Priority = filterList(obj.P),
+		Optional = filterList(obj.O),
+		Forbidden = filterList(obj.F),
 	}
-	if Env.Notify then
-		Env.Notify("Loadout-Import", "Loadout '" .. obj.N .. "' importiert!", "Success")
+	if Env.Notify and not Env.Testing then
+		if unknownCount > 0 then
+			Env.Notify("Loadout-Import", string.format("'%s' importiert (%d unbekannte Keys).", obj.N, unknownCount), "Warn")
+		else
+			Env.Notify("Loadout-Import", "Loadout '" .. obj.N .. "' importiert!", "Success")
+		end
 	end
-	return true, obj.N
+	return true, obj.N, unknownCount
 end
+
+-- V72 E3: Konflikt- & Abhaengigkeits-Matrix (BuildConflictMatrix + Click-to-Toggle Modal)
+function Env.BuildConflictMatrix()
+	local matrix = {}
+	for featureKey, dep in pairs(Env.FeatureDeps or {}) do
+		matrix[featureKey] = {
+			conflicts = dep.conflicts or {},
+			requires = dep.requires or {},
+		}
+	end
+	return matrix
+end
+
+function Env.OpenConflictMatrix()
+	local pg = player:FindFirstChildOfClass("PlayerGui") or player:WaitForChild("PlayerGui")
+	local guiParent = (Exec and Exec.GetGuiParent(pg)) or pg
+	local old = guiParent:FindFirstChild("GamePro_ConflictMatrix")
+	if old then
+		old:Destroy()
+	end
+	local root = Instance.new("ScreenGui")
+	root.Name = "GamePro_ConflictMatrix"
+	root.ResetOnSpawn = false
+	root.DisplayOrder = 955
+	root.IgnoreGuiInset = true
+	root.Parent = guiParent
+
+	local panel = Instance.new("Frame", root)
+	panel.Size = UDim2.fromOffset(560, 380)
+	panel.Position = UDim2.new(0.5, -280, 0.5, -190)
+	panel.BackgroundColor3 = Colors.WindowBg
+	panel.BorderSizePixel = 0
+	corner(panel, 10)
+	stroke(panel, Colors.Accent, 1.5)
+
+	local hdr = Instance.new("TextLabel", panel)
+	hdr.Size = UDim2.new(1, -50, 0, 32)
+	hdr.Position = UDim2.new(0, 14, 0, 6)
+	hdr.BackgroundTransparency = 1
+	hdr.Text = "Konflikt- & Abhaengigkeits-Matrix (Klick = Umschalten)"
+	hdr.Font = Enum.Font.GothamBold
+	hdr.TextSize = 13
+	hdr.TextColor3 = Colors.Accent
+	hdr.TextXAlignment = Enum.TextXAlignment.Left
+
+	local closeBtn = Instance.new("TextButton", panel)
+	closeBtn.Size = UDim2.fromOffset(26, 26)
+	closeBtn.Position = UDim2.new(1, -34, 0, 8)
+	closeBtn.BackgroundColor3 = Colors.ElementBg
+	closeBtn.Text = "×"
+	closeBtn.Font = Enum.Font.GothamBold
+	closeBtn.TextSize = 16
+	closeBtn.TextColor3 = Colors.TextMain
+	corner(closeBtn, 6)
+	closeBtn.MouseButton1Click:Connect(function()
+		root:Destroy()
+	end)
+
+	local scroll = Instance.new("ScrollingFrame", panel)
+	scroll.Size = UDim2.new(1, -24, 1, -54)
+	scroll.Position = UDim2.new(0, 12, 0, 42)
+	scroll.BackgroundColor3 = Colors.GroupBg
+	scroll.BorderSizePixel = 0
+	scroll.ScrollBarThickness = 4
+	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	scroll.CanvasSize = UDim2.fromOffset(0, 0)
+	corner(scroll, 6)
+	local lay = Instance.new("UIListLayout", scroll)
+	lay.Padding = UDim.new(0, 4)
+
+	for srcKey, dep in pairs(Env.BuildConflictMatrix()) do
+		local wSrc = Env.ResolveFeatureWidget(srcKey)
+		local srcName = wSrc and wSrc.Label or srcKey
+		for _, cKey in ipairs(dep.conflicts) do
+			local wC = Env.ResolveFeatureWidget(cKey)
+			local row = Instance.new("TextButton", scroll)
+			row.Size = UDim2.new(1, -10, 0, 24)
+			row.BackgroundColor3 = Colors.ElementBg
+			row.BackgroundTransparency = 0.55
+			row.BorderSizePixel = 0
+			row.Font = Enum.Font.Code
+			row.TextSize = 11
+			row.TextXAlignment = Enum.TextXAlignment.Left
+			row.TextColor3 = (wSrc and wC) and Colors.Warning or Colors.Danger
+			row.Text = string.format(" [KONFLIKT]  %s  <->  %s %s", srcName, wC and wC.Label or cKey, (wSrc and wC) and "" or "(FEHLT!)")
+			corner(row, 4)
+			row.MouseButton1Click:Connect(function()
+				if wSrc and wSrc.Get then
+					local okG, cur = pcall(wSrc.Get)
+					if okG then
+						Env.ApplyWidgetChange(wSrc, not cur, { RecordUndo = true })
+					end
+				end
+			end)
+		end
+		for _, rKey in ipairs(dep.requires) do
+			local wR = Env.ResolveFeatureWidget(rKey)
+			local row = Instance.new("TextButton", scroll)
+			row.Size = UDim2.new(1, -10, 0, 24)
+			row.BackgroundColor3 = Colors.ElementBg
+			row.BackgroundTransparency = 0.55
+			row.BorderSizePixel = 0
+			row.Font = Enum.Font.Code
+			row.TextSize = 11
+			row.TextXAlignment = Enum.TextXAlignment.Left
+			row.TextColor3 = (wSrc and wR) and Colors.Success or Colors.Danger
+			row.Text = string.format(" [BENOETIGT] %s  --->  %s %s", srcName, wR and wR.Label or rKey, (wSrc and wR) and "" or "(FEHLT!)")
+			corner(row, 4)
+			row.MouseButton1Click:Connect(function()
+				if wR and wR.Get then
+					local okG, cur = pcall(wR.Get)
+					if okG then
+						Env.ApplyWidgetChange(wR, not cur, { RecordUndo = true })
+					end
+				end
+			end)
+		end
+	end
+end
+
+-- V72 E2: Keybind-Matrix-Editor Modal (Feature | Taste | Modus | Konflikt + Freie Taste / Reset)
+function Env.OpenKeybindMatrix()
+	local pg = player:FindFirstChildOfClass("PlayerGui") or player:WaitForChild("PlayerGui")
+	local guiParent = (Exec and Exec.GetGuiParent(pg)) or pg
+	local old = guiParent:FindFirstChild("GamePro_KeybindMatrix")
+	if old then
+		old:Destroy()
+	end
+	local root = Instance.new("ScreenGui")
+	root.Name = "GamePro_KeybindMatrix"
+	root.ResetOnSpawn = false
+	root.DisplayOrder = 955
+	root.IgnoreGuiInset = true
+	root.Parent = guiParent
+
+	local panel = Instance.new("Frame", root)
+	panel.Size = UDim2.fromOffset(600, 410)
+	panel.Position = UDim2.new(0.5, -300, 0.5, -205)
+	panel.BackgroundColor3 = Colors.WindowBg
+	panel.BorderSizePixel = 0
+	corner(panel, 10)
+	stroke(panel, Colors.Accent, 1.5)
+
+	local hdr = Instance.new("TextLabel", panel)
+	hdr.Size = UDim2.new(1, -140, 0, 32)
+	hdr.Position = UDim2.new(0, 14, 0, 6)
+	hdr.BackgroundTransparency = 1
+	hdr.Text = "Keybind-Matrix Editor (Konflikte & Freie Tasten)"
+	hdr.Font = Enum.Font.GothamBold
+	hdr.TextSize = 13
+	hdr.TextColor3 = Colors.Accent
+	hdr.TextXAlignment = Enum.TextXAlignment.Left
+
+	local resetAll = Instance.new("TextButton", panel)
+	resetAll.Size = UDim2.fromOffset(88, 24)
+	resetAll.Position = UDim2.new(1, -128, 0, 9)
+	resetAll.BackgroundColor3 = Colors.RedBtn
+	resetAll.Text = "Alle Reset"
+	resetAll.Font = Enum.Font.GothamBold
+	resetAll.TextSize = 10
+	resetAll.TextColor3 = Color3.new(1, 1, 1)
+	corner(resetAll, 5)
+	resetAll.MouseButton1Click:Connect(function()
+		for _, w in pairs(Env.AllTogglesMap) do
+			if w and w.Key then
+				w.Key = nil
+				w.Modifier = nil
+				if w.BindBtn then
+					w.BindBtn.Text = "⌨"
+					w.BindBtn.TextColor3 = Colors.TextMuted
+				end
+			end
+		end
+		Env.Notify("Keybinds", "Alle Toggle-Keybinds zurueckgesetzt.", "Info")
+		root:Destroy()
+		Env.OpenKeybindMatrix()
+	end)
+
+	local closeBtn = Instance.new("TextButton", panel)
+	closeBtn.Size = UDim2.fromOffset(26, 26)
+	closeBtn.Position = UDim2.new(1, -34, 0, 8)
+	closeBtn.BackgroundColor3 = Colors.ElementBg
+	closeBtn.Text = "×"
+	closeBtn.Font = Enum.Font.GothamBold
+	closeBtn.TextSize = 16
+	closeBtn.TextColor3 = Colors.TextMain
+	corner(closeBtn, 6)
+	closeBtn.MouseButton1Click:Connect(function()
+		root:Destroy()
+	end)
+
+	local scroll = Instance.new("ScrollingFrame", panel)
+	scroll.Size = UDim2.new(1, -24, 1, -54)
+	scroll.Position = UDim2.new(0, 12, 0, 42)
+	scroll.BackgroundColor3 = Colors.GroupBg
+	scroll.BorderSizePixel = 0
+	scroll.ScrollBarThickness = 4
+	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	scroll.CanvasSize = UDim2.fromOffset(0, 0)
+	corner(scroll, 6)
+	local lay = Instance.new("UIListLayout", scroll)
+	lay.Padding = UDim.new(0, 3)
+
+	local rows = {}
+	for _, w in pairs(Env.AllTogglesMap) do
+		if type(w) == "table" and type(w.Label) == "string" then
+			table.insert(rows, w)
+		end
+	end
+	table.sort(rows, function(a, b)
+		if (a.Key ~= nil) ~= (b.Key ~= nil) then
+			return a.Key ~= nil
+		end
+		return string.lower(a.Label) < string.lower(b.Label)
+	end)
+
+	for i = 1, math.min(#rows, 60) do
+		local w = rows[i]
+		local conflict = w.Key and Env.FindKeybindConflict(w, w.Key, w.Modifier) or nil
+		local rf = Instance.new("Frame", scroll)
+		rf.Size = UDim2.new(1, -8, 0, 26)
+		rf.BackgroundColor3 = conflict and Color3.fromRGB(58, 22, 22) or Colors.ElementBg
+		rf.BorderSizePixel = 0
+		corner(rf, 4)
+
+		local lbl = Instance.new("TextLabel", rf)
+		lbl.Size = UDim2.new(1, -210, 1, 0)
+		lbl.Position = UDim2.new(0, 8, 0, 0)
+		lbl.BackgroundTransparency = 1
+		lbl.Font = Enum.Font.Gotham
+		lbl.TextSize = 11
+		lbl.TextXAlignment = Enum.TextXAlignment.Left
+		lbl.TextTruncate = Enum.TextTruncate.AtEnd
+		lbl.TextColor3 = conflict and Colors.Danger or Colors.TextMain
+		lbl.Text = w.Label .. (conflict and ("  [KONFLIKT: " .. tostring(conflict.Label or "?") .. "]") or "")
+
+		local keyTag = Instance.new("TextLabel", rf)
+		keyTag.Size = UDim2.fromOffset(66, 20)
+		keyTag.Position = UDim2.new(1, -200, 0.5, -10)
+		keyTag.BackgroundColor3 = Colors.TrackBg
+		keyTag.Font = Enum.Font.Code
+		keyTag.TextSize = 10
+		keyTag.TextColor3 = w.Key and Colors.Accent or Colors.TextMuted
+		keyTag.Text = w.Key and Runtime.BindingLabel(w.Key, w.Modifier, true) or "—"
+		corner(keyTag, 4)
+
+		local modeBtn = Instance.new("TextButton", rf)
+		modeBtn.Size = UDim2.fromOffset(54, 20)
+		modeBtn.Position = UDim2.new(1, -128, 0.5, -10)
+		modeBtn.BackgroundColor3 = Colors.ActiveTabBg
+		modeBtn.Font = Enum.Font.GothamBold
+		modeBtn.TextSize = 9
+		modeBtn.TextColor3 = Colors.TextMain
+		modeBtn.Text = tostring(w.BindMode or "Toggle")
+		corner(modeBtn, 4)
+		modeBtn.MouseButton1Click:Connect(function()
+			w.BindMode = (w.BindMode == "Hold") and "Toggle" or "Hold"
+			modeBtn.Text = w.BindMode
+		end)
+
+		local autoBtn = Instance.new("TextButton", rf)
+		autoBtn.Size = UDim2.fromOffset(64, 20)
+		autoBtn.Position = UDim2.new(1, -68, 0.5, -10)
+		autoBtn.BackgroundColor3 = Colors.GreenBtn
+		autoBtn.Font = Enum.Font.GothamBold
+		autoBtn.TextSize = 9
+		autoBtn.TextColor3 = Color3.new(1, 1, 1)
+		autoBtn.Text = w.Key and "Loeschen" or "Freie Taste"
+		corner(autoBtn, 4)
+		autoBtn.MouseButton1Click:Connect(function()
+			if w.Key then
+				w.Key = nil
+				w.Modifier = nil
+				if w.BindBtn then
+					w.BindBtn.Text = "⌨"
+					w.BindBtn.TextColor3 = Colors.TextMuted
+				end
+			else
+				local free = Env.ProposeFreeKey(nil)
+				if free then
+					w.Key = free
+					w.Modifier = nil
+					if w.BindBtn then
+						w.BindBtn.Text = Runtime.BindingLabel(free, nil, true)
+						w.BindBtn.TextColor3 = Colors.Accent
+						w.BindBtn.Visible = true
+					end
+				end
+			end
+			root:Destroy()
+			Env.OpenKeybindMatrix()
+		end)
+	end
+end
+
+-- V72 E6: Session-Heatmap (zeigt meistgenutzte Features als Balkendiagramm)
+function Env.OpenSessionHeatmap()
+	local pg = player:FindFirstChildOfClass("PlayerGui") or player:WaitForChild("PlayerGui")
+	local guiParent = (Exec and Exec.GetGuiParent(pg)) or pg
+	local old = guiParent:FindFirstChild("GamePro_SessionHeatmap")
+	if old then
+		old:Destroy()
+	end
+	local root = Instance.new("ScreenGui")
+	root.Name = "GamePro_SessionHeatmap"
+	root.ResetOnSpawn = false
+	root.DisplayOrder = 955
+	root.IgnoreGuiInset = true
+	root.Parent = guiParent
+
+	local panel = Instance.new("Frame", root)
+	panel.Size = UDim2.fromOffset(480, 340)
+	panel.Position = UDim2.new(0.5, -240, 0.5, -170)
+	panel.BackgroundColor3 = Colors.WindowBg
+	panel.BorderSizePixel = 0
+	corner(panel, 10)
+	stroke(panel, Colors.Accent, 1.5)
+
+	local hdr = Instance.new("TextLabel", panel)
+	hdr.Size = UDim2.new(1, -50, 0, 32)
+	hdr.Position = UDim2.new(0, 14, 0, 6)
+	hdr.BackgroundTransparency = 1
+	hdr.Text = "Session-Heatmap (Feature-Nutzung)"
+	hdr.Font = Enum.Font.GothamBold
+	hdr.TextSize = 14
+	hdr.TextColor3 = Colors.Accent
+	hdr.TextXAlignment = Enum.TextXAlignment.Left
+
+	local closeBtn = Instance.new("TextButton", panel)
+	closeBtn.Size = UDim2.fromOffset(26, 26)
+	closeBtn.Position = UDim2.new(1, -34, 0, 8)
+	closeBtn.BackgroundColor3 = Colors.ElementBg
+	closeBtn.Text = "×"
+	closeBtn.Font = Enum.Font.GothamBold
+	closeBtn.TextSize = 16
+	closeBtn.TextColor3 = Colors.TextMain
+	corner(closeBtn, 6)
+	closeBtn.MouseButton1Click:Connect(function()
+		root:Destroy()
+	end)
+
+	local scroll = Instance.new("ScrollingFrame", panel)
+	scroll.Size = UDim2.new(1, -24, 1, -54)
+	scroll.Position = UDim2.new(0, 12, 0, 42)
+	scroll.BackgroundColor3 = Colors.GroupBg
+	scroll.BorderSizePixel = 0
+	scroll.ScrollBarThickness = 4
+	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	scroll.CanvasSize = UDim2.fromOffset(0, 0)
+	corner(scroll, 6)
+	local lay = Instance.new("UIListLayout", scroll)
+	lay.Padding = UDim.new(0, 4)
+
+	local list = {}
+	local maxCnt = 1
+	for cfgKey, cnt in pairs(Env.FeatureUsage or {}) do
+		if type(cnt) == "number" and cnt > 0 then
+			local w = Env.ResolveFeatureWidget(cfgKey)
+			table.insert(list, { Name = (w and w.Label) or cfgKey, Count = cnt })
+			if cnt > maxCnt then
+				maxCnt = cnt
+			end
+		end
+	end
+	table.sort(list, function(a, b)
+		return a.Count > b.Count
+	end)
+	if #list == 0 then
+		local empty = Instance.new("TextLabel", scroll)
+		empty.Size = UDim2.new(1, -12, 0, 28)
+		empty.BackgroundTransparency = 1
+		empty.Font = Enum.Font.Gotham
+		empty.TextSize = 11
+		empty.TextColor3 = Colors.TextMuted
+		empty.Text = "Noch keine Feature-Aktivierungen in dieser Sitzung."
+	else
+		for _, item in ipairs(list) do
+			local blocks = math.max(1, math.floor((item.Count / maxCnt) * 16 + 0.5))
+			local row = Instance.new("TextLabel", scroll)
+			row.Size = UDim2.new(1, -12, 0, 20)
+			row.BackgroundTransparency = 1
+			row.Font = Enum.Font.Code
+			row.TextSize = 11
+			row.TextXAlignment = Enum.TextXAlignment.Left
+			row.TextColor3 = Colors.Accent
+			row.Text = string.format(" %-22s %s %d", item.Name:sub(1, 22), string.rep("█", blocks), item.Count)
+		end
+	end
+end
+
+-- V72 E5: Letzten Template-Snapshot wiederherstellen
+function Env.RestoreLastTemplateSnapshot(): boolean
+	local snap = Env.TemplateSnapshots and Env.TemplateSnapshots[1]
+	if not snap or type(snap.Data) ~= "string" then
+		if Env.Notify then
+			Env.Notify("Template-Snapshot", "Kein automatischer Snapshot vorhanden.", "Warn")
+		end
+		return false
+	end
+	if Env.ImportProfile then
+		Env.ImportProfile(snap.Data)
+		if Env.Notify then
+			Env.Notify("Template-Snapshot", "Wiederhergestellt: " .. snap.Name .. " (" .. snap.Time .. ")", "Recovery")
+		end
+		return true
+	end
+	return false
+end
+
+-- V72 E4: Strukturierter Changelog mit Filter (Alle / fix / feat)
+Env.Changelog = {
+	{ version = "72.0.0", date = "2026-12-25", changes = {
+		{ type = "fix", text = "ActiveUndoTx-Leak behoben: Env.RunUndoTransaction + 30s Auto-Abort-Watchdog" },
+		{ type = "fix", text = "Redo-Reihenfolge bei Transaktionen korrigiert (Undo rueckwaerts, Redo vorwaerts)" },
+		{ type = "fix", text = "Weighted Undo-Stack-Limit (zaehlt Items statt nur Transaktionen)" },
+		{ type = "fix", text = "Runtime.Log Defensive Guard schreibt jetzt auch in Env.DevLogs" },
+		{ type = "fix", text = "Env.NormalizeFeatureDeps() migriert FeatureDeps automatisch auf ConfigKeys" },
+		{ type = "feat", text = "Circuit-Breaker fuer fehlerhafte Widget-Setter + ScriptContext.Error Handler" },
+		{ type = "feat", text = "Env.Commands + Env.RunCommand() (Strg+K Aktionen) & Multi-Select F2 Filter-Chips" },
+		{ type = "feat", text = "Toast-Action-Icons & Hover, Getter-Cache (100ms), Batched Property Writes & Adaptive ESP" },
+		{ type = "feat", text = "Server-Aktionen-Audit, Keybind-Matrix, Session-Heatmap, Auto-Snapshots & Changelog-Filter" },
+	}},
+	{ version = "71.0.0", date = "2026-12-24", changes = {
+		{ type = "feat", text = "GP71 SHA-256 Loadout-Codes, Konflikt-Matrix, ActionMacro Cap+Debounce & Self-Test-Runner" },
+		{ type = "fix", text = "Vollstaendige Defensive Guards & Forbidden-First bei 'Nur MUSS'" },
+	}},
+	{ version = "70.1.0", date = "2026-12-24", changes = {
+		{ type = "fix", text = "Zeile 4803 behoben: V70-Block hinter corner/stroke/RegisterCleanup verschoben" },
+	}},
+	{ version = "70.0.0", date = "2026-12-24", changes = {
+		{ type = "feat", text = "Loadout-Diff-Viewer, Config-Health-Score im F2-Header & Feature-Timeline-Overlay" },
+	}},
+}
+Env.ChangelogData = Env.Changelog
+
+function Env.OpenChangelogViewer(filterType: string?)
+	local activeFilter = filterType or "all"
+	local pg = player:FindFirstChildOfClass("PlayerGui") or player:WaitForChild("PlayerGui")
+	local guiParent = (Exec and Exec.GetGuiParent(pg)) or pg
+	local old = guiParent:FindFirstChild("GamePro_Changelog")
+	if old then
+		old:Destroy()
+	end
+	local root = Instance.new("ScreenGui")
+	root.Name = "GamePro_Changelog"
+	root.ResetOnSpawn = false
+	root.DisplayOrder = 955
+	root.IgnoreGuiInset = true
+	root.Parent = guiParent
+
+	local panel = Instance.new("Frame", root)
+	panel.Size = UDim2.fromOffset(580, 410)
+	panel.Position = UDim2.new(0.5, -290, 0.5, -205)
+	panel.BackgroundColor3 = Colors.WindowBg
+	panel.BorderSizePixel = 0
+	corner(panel, 10)
+	stroke(panel, Colors.Accent, 1.5)
+
+	local hdr = Instance.new("TextLabel", panel)
+	hdr.Size = UDim2.new(1, -210, 0, 32)
+	hdr.Position = UDim2.new(0, 14, 0, 6)
+	hdr.BackgroundTransparency = 1
+	hdr.Text = "GamePro Changelog (" .. Version.Full .. ")"
+	hdr.Font = Enum.Font.GothamBold
+	hdr.TextSize = 14
+	hdr.TextColor3 = Colors.Accent
+	hdr.TextXAlignment = Enum.TextXAlignment.Left
+
+	for idx, fSpec in ipairs({ { "all", "Alle" }, { "fix", "Fix" }, { "feat", "Feat" } }) do
+		local fb = Instance.new("TextButton", panel)
+		fb.Size = UDim2.fromOffset(48, 22)
+		fb.Position = UDim2.new(1, -195 + (idx - 1) * 52, 0, 10)
+		fb.BackgroundColor3 = (activeFilter == fSpec[1]) and Colors.ActiveTabBg or Colors.ElementBg
+		fb.Text = fSpec[2]
+		fb.Font = Enum.Font.GothamBold
+		fb.TextSize = 10
+		fb.TextColor3 = Colors.TextMain
+		corner(fb, 5)
+		fb.MouseButton1Click:Connect(function()
+			Env.OpenChangelogViewer(fSpec[1])
+		end)
+	end
+
+	local closeBtn = Instance.new("TextButton", panel)
+	closeBtn.Size = UDim2.fromOffset(26, 26)
+	closeBtn.Position = UDim2.new(1, -34, 0, 8)
+	closeBtn.BackgroundColor3 = Colors.ElementBg
+	closeBtn.Text = "×"
+	closeBtn.Font = Enum.Font.GothamBold
+	closeBtn.TextSize = 16
+	closeBtn.TextColor3 = Colors.TextMain
+	corner(closeBtn, 6)
+	closeBtn.MouseButton1Click:Connect(function()
+		root:Destroy()
+	end)
+
+	local scroll = Instance.new("ScrollingFrame", panel)
+	scroll.Size = UDim2.new(1, -24, 1, -54)
+	scroll.Position = UDim2.new(0, 12, 0, 42)
+	scroll.BackgroundColor3 = Colors.GroupBg
+	scroll.BorderSizePixel = 0
+	scroll.ScrollBarThickness = 4
+	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	scroll.CanvasSize = UDim2.fromOffset(0, 0)
+	corner(scroll, 6)
+	local lay = Instance.new("UIListLayout", scroll)
+	lay.Padding = UDim.new(0, 4)
+
+	for _, rel in ipairs(Env.Changelog) do
+		local vh = Instance.new("TextLabel", scroll)
+		vh.Size = UDim2.new(1, -12, 0, 22)
+		vh.BackgroundTransparency = 1
+		vh.Text = string.format("  v%s  (%s)", rel.version, rel.date)
+		vh.Font = Enum.Font.GothamBold
+		vh.TextSize = 12
+		vh.TextColor3 = Colors.Accent
+		vh.TextXAlignment = Enum.TextXAlignment.Left
+		for _, ch in ipairs(rel.changes) do
+			if activeFilter == "all" or ch.type == activeFilter then
+				local it = Instance.new("TextLabel", scroll)
+				it.Size = UDim2.new(1, -16, 0, 18)
+				it.BackgroundTransparency = 1
+				it.Text = string.format("   [%s] %s", string.upper(ch.type), ch.text)
+				it.Font = Enum.Font.Gotham
+				it.TextSize = 11
+				it.TextColor3 = (ch.type == "fix") and Colors.Success or Colors.TextMain
+				it.TextXAlignment = Enum.TextXAlignment.Left
+				it.TextTruncate = Enum.TextTruncate.AtEnd
+			end
+		end
+	end
+end
+
+-- V72 B1: Erweiterter Self-Test-Runner (manuell + stiller Auto-Check beim Start)
+function Env.RunSelfTests(silentOnPass: boolean?)
+	local t0 = os.clock()
+	local results = {}
+	local passed, failed = 0, 0
+	local function check(name: string, fn: () -> boolean)
+		local ok, res = pcall(fn)
+		if ok and res == true then
+			passed += 1
+			table.insert(results, "✅ " .. name)
+		else
+			failed += 1
+			table.insert(results, "❌ " .. name .. " (" .. tostring(res) .. ")")
+			Runtime.Log("WARN", "SelfTest FAILED: " .. name .. " -> " .. tostring(res), "SelfTest")
+		end
+	end
+	local prevTesting = Env.Testing
+	Env.Testing = true
+	check("Env.ApplyWidgetChange", function()
+		return type(Env.ApplyWidgetChange) == "function"
+	end)
+	check("Env.Notify", function()
+		return type(Env.Notify) == "function"
+	end)
+	check("SHA-256 leerer String", function()
+		return Runtime.SHA256("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	end)
+	check("Exec.CreateMockFS Roundtrip", function()
+		local m = Exec.CreateMockFS({})
+		local okW = m.WriteVerified("GamePro/profiles/test.json", '{"ok":true}')
+		local data, st = m.ReadChecked("GamePro/profiles/test.json")
+		return okW == true and st == "OK" and data == '{"ok":true}'
+	end)
+	check("GP71 Loadout-Code Roundtrip", function()
+		local code = Env.ExportLoadoutCode("Combat")
+		if type(code) ~= "string" or not code:match("^GP71%-") then
+			return false
+		end
+		local okI, name = Env.ImportLoadoutCode(code)
+		return okI == true and name == "Combat"
+	end)
+	check("FeatureDeps Validierung", function()
+		local okD = Env.ValidateFeatureDeps()
+		return okD == true
+	end)
+	check("AnalyzeConfig pcall-sicher", function()
+		local issues = Env.AnalyzeConfig()
+		return type(issues) == "table"
+	end)
+	check("ToastMutes Auto-Prune", function()
+		Env.ToastMutes["_SelfTestExp"] = os.clock() - 5
+		Env.PruneToastMutes()
+		return Env.ToastMutes["_SelfTestExp"] == nil
+	end)
+	check("RunUndoTransaction Error-Safe", function()
+		Env.RunUndoTransaction("TestTx", function()
+			error("expected_test_err")
+		end)
+		return Env.ActiveUndoTx == nil
+	end)
+	Env.Testing = prevTesting
+	local durMs = math.floor((os.clock() - t0) * 1000 + 0.5)
+	local summary = string.format("%d/%d bestanden in %dms", passed, passed + failed, durMs)
+	if Env.Notify and (not silentOnPass or failed > 0) then
+		Env.Notify("V72 Self-Test Runner", summary, failed == 0 and "Success" or "Warn", { Duration = 5 })
+	end
+	return failed == 0, passed, failed, results, durMs
+end
+Env.RunV71SelfTests = Env.RunSelfTests
 
 -- V70: Loadout-Diff-Viewer (Vorschau vor dem Anwenden)
 function Env.OpenLoadoutPreview(templateName: string)
@@ -6106,13 +7284,12 @@ function Env.OpenLoadoutPreview(templateName: string)
 	local function addDiffRows(list: { string }?, tagTxt: string, desired: boolean, col: Color3)
 		for _, lbl in ipairs(list or {}) do
 			local curState = "?"
-			for _, w in pairs(Env.AllTogglesMap) do
-				if w and w.Label == lbl and w.Get then
-					local ok, v = pcall(w.Get)
-					curState = (ok and v == true) and "AN" or "AUS"
-					break
-				end
+			local w = Env.ResolveFeatureWidget and Env.ResolveFeatureWidget(lbl)
+			if w and w.Get then
+				local ok, v = pcall(w.Get)
+				curState = (ok and v == true) and "AN" or "AUS"
 			end
+			local dispName = (w and w.Label) or lbl
 			local r = Instance.new("TextLabel", scroll)
 			r.Size = UDim2.new(1, -12, 0, 22)
 			r.BackgroundTransparency = 1
@@ -6120,7 +7297,7 @@ function Env.OpenLoadoutPreview(templateName: string)
 			r.TextSize = 11
 			r.TextXAlignment = Enum.TextXAlignment.Left
 			r.TextColor3 = col
-			r.Text = string.format(" %-28s | %3s -> %3s (%s)", lbl:sub(1, 28), curState, desired and "AN" or "AUS", tagTxt)
+			r.Text = string.format(" %-28s | %3s -> %3s (%s)", dispName:sub(1, 28), curState, desired and "AN" or "AUS", tagTxt)
 		end
 	end
 	addDiffRows(tpl.Priority, "MUSS", true, Colors.Success)
@@ -9251,14 +10428,13 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 			return nil
 		end
 
-		-- V70: Toast-Kategorie-Mute mit Auto-Cleanup bei Ablauf
+		-- V71: Zentraler ToastMutes-Prune + Check
+		if Env.PruneToastMutes then
+			Env.PruneToastMutes()
+		end
 		local muteUntil = Env.ToastMutes and Env.ToastMutes[sevName]
-		if muteUntil then
-			if os.clock() < muteUntil then
-				return nil
-			else
-				Env.ToastMutes[sevName] = nil
-			end
+		if muteUntil and os.clock() < muteUntil then
+			return nil
 		end
 
 		-- DoNotDisturb: Log-Eintrag behalten + optional in DND-Queue merken
@@ -9535,7 +10711,7 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 					aBtn.BackgroundColor3 = accentCol
 					aBtn.BackgroundTransparency = 0.78
 					aBtn.BorderSizePixel = 0
-					aBtn.Text = act.Label
+					aBtn.Text = (type(act.Icon) == "string" and act.Icon ~= "") and (act.Icon .. " " .. act.Label) or act.Label
 					aBtn.Font = Enum.Font.GothamBold
 					aBtn.TextSize = 10
 					aBtn.TextColor3 = accentCol
@@ -9545,6 +10721,12 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 					local aPad = Instance.new("UIPadding", aBtn)
 					aPad.PaddingLeft = UDim.new(0, 8)
 					aPad.PaddingRight = UDim.new(0, 8)
+					aBtn.MouseEnter:Connect(function()
+						aBtn.BackgroundTransparency = 0.52
+					end)
+					aBtn.MouseLeave:Connect(function()
+						aBtn.BackgroundTransparency = 0.78
+					end)
 					aBtn.MouseButton1Click:Connect(function()
 						if type(act.Callback) == "function" then
 							Runtime.Safe("ToastAction/" .. act.Label, act.Callback)
@@ -10671,32 +11853,35 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 				obj.SetVisual(previous)
 				return false
 			end
-			-- V69: Feature-Dependency-System (conflicts + requires mit Auto-Enable)
-			if state == true and not Env.ImportBusy and not Env.Disarming and Env.FeatureDeps then
-				local dep = Env.FeatureDeps[labelText]
+			-- V71: ConfigKey-stabiles Feature-Dependency-System (conflicts + requires mit Auto-Enable)
+			if state == true and not Env.ImportBusy and not Env.Disarming and Env.GetFeatureDep then
+				local dep = Env.GetFeatureDep(obj)
 				if dep then
 					if type(dep.conflicts) == "table" then
-						for _, conflictLbl in ipairs(dep.conflicts) do
-							for _, other in pairs(Env.AllTogglesMap) do
-								if other ~= obj and other.Label == conflictLbl and other.Get and other.Get() == true then
-									if Env.SetChecked(other, false) and not Env.Testing then
-										Notify("Konflikt geloest", labelText .. " aktiviert – " .. conflictLbl .. " deaktiviert.", "Warn")
-									end
+						for _, conflictRef in ipairs(dep.conflicts) do
+							local other = Env.ResolveFeatureWidget(conflictRef)
+							if other and other ~= obj and other.Get then
+								local okO, isO = pcall(other.Get)
+								if okO and isO == true and Env.SetChecked(other, false) and not Env.Testing then
+									Notify("Konflikt geloest", labelText .. " aktiviert – " .. tostring(other.Label) .. " deaktiviert.", "Warn")
 								end
 							end
 						end
 					end
 					if type(dep.requires) == "table" then
-						for _, reqLbl in ipairs(dep.requires) do
-							for _, other in pairs(Env.AllTogglesMap) do
-								if other ~= obj and other.Label == reqLbl and other.Get and other.Get() == false then
-									local pairKey = labelText .. "|" .. reqLbl
-									local mode = (Env.AutoEnableDeps and Env.AutoEnableDeps[pairKey]) or "ask"
+						for _, reqRef in ipairs(dep.requires) do
+							local other = Env.ResolveFeatureWidget(reqRef)
+							if other and other ~= obj and other.Get then
+								local okR, isR = pcall(other.Get)
+								if okR and isR == false then
+									local pairKey = Env.GetCanonicalFeatureKey(obj) .. "|" .. Env.GetCanonicalFeatureKey(other)
+									local legacyPair = labelText .. "|" .. tostring(other.Label)
+									local mode = (Env.AutoEnableDeps and (Env.AutoEnableDeps[pairKey] or Env.AutoEnableDeps[legacyPair])) or "ask"
 									if mode == "always" then
 										Env.SetChecked(other, true)
 									elseif mode == "ask" and not Env.Testing then
 										local reqWidget = other
-										Notify("Abhaengigkeit", labelText .. " benoetigt: " .. reqLbl, "Info", {
+										Notify("Abhaengigkeit", labelText .. " benoetigt: " .. tostring(other.Label), "Info", {
 											Duration = 6,
 											Actions = {
 												{ Label = "Aktivieren", Callback = function() Env.ApplyWidgetChange(reqWidget, true, { RecordUndo = true }) end },
@@ -10705,7 +11890,6 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 											},
 										})
 									end
-									break
 								end
 							end
 						end
@@ -10713,8 +11897,8 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 				end
 			end
 			if state ~= previous and not Env.ImportBusy and not Env.Disarming and not Env.IsWidgetSuppressed(obj) then
-				if Env.ActionMacroRecording then
-					table.insert(Env.ActionMacroBuffer, { Widget = obj, ConfigKey = obj.ConfigKey or uniqueKey, Value = state, Delay = 0.04, Time = os.clock() })
+				if Env.ActionMacroRecording and Env.PushMacroStep then
+					Env.PushMacroStep(obj, state)
 				end
 				if Env.RecordTimeline then
 					Env.RecordTimeline(labelText, state)
@@ -30250,6 +31434,48 @@ __BUNDLE_MODULES["features/devsuite"] = function(GP: GameProContext)
 						action(preset.Kind, preset.Name, "Slot " .. preset.Index, preset.Load)
 					end
 				end
+				-- V72 C1: Zentrale Command-Registry (Env.Commands + Env.RunCommand)
+				Env.Commands = {
+					{ kind = "> Move", name = "> fly on", keys = { "fly on", "fliegen an" }, desc = "Flight Mode aktivieren", fn = function() local w = Env.ResolveFeatureWidget("Flight Mode"); if w then Env.ApplyWidgetChange(w, true, { RecordUndo = true }) end end },
+					{ kind = "> Move", name = "> fly off", keys = { "fly off", "fliegen aus" }, desc = "Flight Mode deaktivieren", fn = function() local w = Env.ResolveFeatureWidget("Flight Mode"); if w then Env.ApplyWidgetChange(w, false, { RecordUndo = true }) end end },
+					{ kind = "> Combat", name = "> aim assist on", keys = { "aim assist on", "zielkamera an" }, desc = "Zielkamera aktivieren", fn = function() local w = Env.ResolveFeatureWidget("Enable Zielkamera"); if w then Env.ApplyWidgetChange(w, true, { RecordUndo = true }) end end },
+					{ kind = "> Combat", name = "> aim assist off", keys = { "aim assist off", "zielkamera aus" }, desc = "Zielkamera deaktivieren", fn = function() local w = Env.ResolveFeatureWidget("Enable Zielkamera"); if w then Env.ApplyWidgetChange(w, false, { RecordUndo = true }) end end },
+					{ kind = "> Visuals", name = "> esp on", keys = { "esp on", "esp an" }, desc = "ESP aktivieren", fn = function() local w = Env.ResolveFeatureWidget("Enable ESP"); if w then Env.ApplyWidgetChange(w, true, { RecordUndo = true }) end end },
+					{ kind = "> Visuals", name = "> esp off", keys = { "esp off", "esp aus" }, desc = "ESP deaktivieren", fn = function() local w = Env.ResolveFeatureWidget("Enable ESP"); if w then Env.ApplyWidgetChange(w, false, { RecordUndo = true }) end end },
+					{ kind = "> Safe", name = "> safe mode on", keys = { "safe mode on", "safemode" }, desc = "Safe Mode aktivieren", fn = function() if Env.EnforceSafeMode then Env.EnforceSafeMode(true) end end },
+					{ kind = "> Undo", name = "> reset undo", keys = { "reset undo", "clear undo" }, desc = "Undo/Redo Verlauf leeren", fn = function() table.clear(Env.SliderUndoStack); table.clear(Env.SliderRedoStack); Env.Notify("Undo", "Verlauf geleert.", "Info") end },
+					{ kind = "> Deps", name = "> deps validate", keys = { "deps validate", "validate deps" }, desc = "FeatureDeps pruefen & normalisieren", fn = function() if Env.NormalizeFeatureDeps then Env.NormalizeFeatureDeps() end; local ok, m = Env.ValidateFeatureDeps(); Env.Notify("Deps", ok and "Alle OK!" or (#m .. " fehlend"), ok and "Success" or "Warn") end },
+					{ kind = "> Deps", name = "> reset deps", keys = { "reset deps" }, desc = "Auto-Enable & Vorschlaege Reset", fn = function() if Env.ResetAutoEnableDeps then Env.ResetAutoEnableDeps(true) end end },
+					{ kind = "> Health", name = "> fix health", keys = { "fix health", "health" }, desc = "Alle Config-Health-Probleme fixen", fn = function() local iss = Env.AnalyzeConfig(); for _, it in ipairs(iss) do if it.OnFix then pcall(it.OnFix) end end; Env.Notify("Config-Health", #iss .. " Problem(e) behoben.", "Success") end },
+					{ kind = "> Matrix", name = "> conflicts", keys = { "conflicts", "konflikt" }, desc = "Konflikt- & Abhaengigkeits-Matrix", fn = function() if Env.OpenConflictMatrix then Env.OpenConflictMatrix() end end },
+					{ kind = "> Keys", name = "> keybinds", keys = { "keybinds", "keys" }, desc = "Keybind-Matrix Editor", fn = function() if Env.OpenKeybindMatrix then Env.OpenKeybindMatrix() end end },
+					{ kind = "> Stats", name = "> heatmap", keys = { "heatmap", "usage" }, desc = "Session-Heatmap anzeigen", fn = function() if Env.OpenSessionHeatmap then Env.OpenSessionHeatmap() end end },
+					{ kind = "> Timeline", name = "> timeline toggle", keys = { "timeline toggle", "timeline on", "timeline" }, desc = "Feature-Timeline Overlay ein/aus", fn = function() if Env.SetFeatureTimelineVisible then Env.SetFeatureTimelineVisible(not Env.FeatureTimelineVisible) end end },
+					{ kind = "> Snap", name = "> restore snapshot", keys = { "restore snapshot", "rollback" }, desc = "Letzten Template-Snapshot laden", fn = function() if Env.RestoreLastTemplateSnapshot then Env.RestoreLastTemplateSnapshot() end end },
+					{ kind = "> Test", name = "> self test", keys = { "self test", "selftest", "diagnose" }, desc = "V72 Self-Test-Runner ausfuehren", fn = function() if Env.RunSelfTests then Env.RunSelfTests(false) end end },
+					{ kind = "> Guard", name = "> reset breakers", keys = { "reset breakers", "circuit" }, desc = "Gesperrte Widgets freigeben", fn = function() if Env.ResetWidgetCircuitBreakers then Env.ResetWidgetCircuitBreakers() end end },
+					{ kind = "> Info", name = "> changelog", keys = { "changelog" }, desc = "Changelog-Viewer oeffnen", fn = function() if Env.OpenChangelogViewer then Env.OpenChangelogViewer("all") end end },
+					{ kind = "> Macro", name = "> macro play", keys = { "macro play" }, desc = "QuickMacro abspielen", fn = function() if Env.PlayFeatureMacro then Env.PlayFeatureMacro("QuickMacro") end end },
+				}
+				for tplName in pairs(Env.ProfileTemplates or {}) do
+					table.insert(Env.Commands, { kind = "> Loadout", name = "> load " .. tplName, keys = { "load " .. string.lower(tplName) }, desc = "Vorschau & Anwenden", fn = function() if Env.OpenLoadoutPreview then Env.OpenLoadoutPreview(tplName) end end })
+					table.insert(Env.Commands, { kind = "> Export", name = "> export loadout " .. tplName, keys = { "export loadout " .. string.lower(tplName) }, desc = "GP71 SHA-Code kopieren", fn = function() if Env.ExportLoadoutCode then Env.ExportLoadoutCode(tplName) end end })
+				end
+				function Env.RunCommand(input: string): boolean
+					local q = string.lower(tostring(input or "")):gsub("^>%s*", "")
+					for _, cmd in ipairs(Env.Commands) do
+						for _, key in ipairs(cmd.keys) do
+							if q == key or string.find(key, q, 1, true) then
+								pcall(cmd.fn)
+								return true
+							end
+						end
+					end
+					return false
+				end
+				for _, cmd in ipairs(Env.Commands) do
+					action(cmd.kind, cmd.name, cmd.desc, cmd.fn)
+				end
 			end
 			table.sort(palMatches, function(x, y)
 				if x.Score ~= y.Score then
@@ -44863,8 +46089,86 @@ __BUNDLE_MODULES["features/v61_qol_perf"] = function(GP: GameProContext)
 		Env.SetFeatureTimelineVisible(s)
 	end, { Gear = false })
 	gStartupV67:FullButton("Auto-Enable Regeln (Immer/Nie) zuruecksetzen", function()
-		Env.ResetAutoEnableDeps()
+		Env.ResetAutoEnableDeps(false)
 	end)
+	gStartupV67:Dropdown("Macro-Abspieltempo", { "0.5x", "1.0x", "2.0x" }, 2, function(val)
+		Env.ActionMacroSpeed = tonumber(val:match("([%d%.]+)")) or 1.0
+	end)
+	gStartupV67:Toggle("Macro Endlosschleife (Loop)", false, function(s)
+		Env.ActionMacroLoop = s
+	end, { Gear = false })
+	gStartupV67:ButtonRow({
+		{
+			Text = "Macro: Pause/Weiter",
+			OnClick = function()
+				Env.TogglePauseFeatureMacro()
+			end,
+		},
+		{
+			Text = "Macro: Stopp",
+			OnClick = function()
+				Env.StopFeatureMacro()
+				Env.Notify("Action-Recorder", "Macro gestoppt.", "Info")
+			end,
+		},
+	})
+	gStartupV67:ButtonRow({
+		{
+			Text = "Konflikt-Matrix",
+			OnClick = function()
+				Env.OpenConflictMatrix()
+			end,
+		},
+		{
+			Text = "Toast-Mute Status",
+			OnClick = function()
+				local cnt, txt = Env.GetActiveToastMuteSummary()
+				Env.Notify("Toast-Mutes", txt, cnt > 0 and "Warn" or "Info")
+			end,
+		},
+	})
+	gStartupV67:ButtonRow({
+		{
+			Text = "V72 Self-Tests",
+			OnClick = function()
+				Env.RunSelfTests(false)
+			end,
+		},
+		{
+			Text = "Changelog anzeigen",
+			OnClick = function()
+				Env.OpenChangelogViewer("all")
+			end,
+		},
+	})
+	gStartupV67:ButtonRow({
+		{
+			Text = "Keybind-Matrix",
+			OnClick = function()
+				Env.OpenKeybindMatrix()
+			end,
+		},
+		{
+			Text = "Session-Heatmap",
+			OnClick = function()
+				Env.OpenSessionHeatmap()
+			end,
+		},
+	})
+	gStartupV67:ButtonRow({
+		{
+			Text = "Snapshot Rollback",
+			OnClick = function()
+				Env.RestoreLastTemplateSnapshot()
+			end,
+		},
+		{
+			Text = "Breaker Reset",
+			OnClick = function()
+				Env.ResetWidgetCircuitBreakers()
+			end,
+		},
+	})
 	gNotifV62:FullButton("Schnelltest: Alle 11 Typen + Edge-Case", function()
 		task.spawn(function()
 			local suite = {
@@ -45516,10 +46820,28 @@ do
 					local ok, v = pcall(entry.Widget.Get)
 					on = ok and v == true
 				end
-				local passFilter = filter == "All"
+				local hasDep = (Env.GetFeatureDep and Env.GetFeatureDep(entry.Widget) ~= nil)
+				local isSrv = false
+				if Env.ImplementedFeatures then
+					local norm = string.lower(entry.Label):gsub("[^%w]", "")
+					for k, v in pairs(Env.ImplementedFeatures) do
+						if v == "server-dependent" and string.find(norm, string.lower(k), 1, true) then
+							isSrv = true
+							break
+						end
+					end
+				end
+				local passBase = filter == "All"
 					or (filter == "On" and on)
 					or (filter == "Off" and not on and entry.Kind == "toggle")
 					or (filter == "Fav" and entry.Fav)
+				local chips = Env.ActiveChips or {}
+				local passChips = true
+				if chips.Risky and not entry.Risky then passChips = false end
+				if chips.SRV and not isSrv then passChips = false end
+				if chips.NoBind and not (entry.Kind == "toggle" and entry.Widget and entry.Widget.Key == nil) then passChips = false end
+				if chips.Dep and not hasDep then passChips = false end
+				local passFilter = passBase and passChips
 				card.Visible = matches and passFilter
 			end
 		end
@@ -45688,17 +47010,19 @@ do
 		filterBar.Size = UDim2.new(1, -40, 0, 30)
 		filterBar.Position = UDim2.new(0, 20, 0, 56)
 		filterBar.BackgroundTransparency = 1
-		local filters = { "All", "On", "Off", "Fav" }
-		local filterLabels = { All = "Alle", On = "An", Off = "Aus", Fav = "★ Fav" }
-		for i, f in ipairs(filters) do
+		Env.ActiveChips = Env.ActiveChips or {}
+		local baseFilters = { "All", "On", "Off", "Fav" }
+		local chipFilters = { "Risky", "SRV", "NoBind", "Dep" }
+		local filterLabels = { All = "Alle", On = "An", Off = "Aus", Fav = "★ Fav", Risky = "⚠ Risky", SRV = "⚡ SRV", NoBind = "⌨ Bind", Dep = "⚠ Konfl." }
+		for i, f in ipairs(baseFilters) do
 			local btn = Instance.new("TextButton", filterBar)
-			btn.Size = UDim2.fromOffset(74, 26)
-			btn.Position = UDim2.fromOffset((i - 1) * 80, 0)
+			btn.Size = UDim2.fromOffset(58, 26)
+			btn.Position = UDim2.fromOffset((i - 1) * 61, 0)
 			btn.BackgroundColor3 = (FeatureListState.Filter == f) and Colors.ActiveTabBg or Colors.ElementBg
 			btn.BorderSizePixel = 0
 			btn.Text = filterLabels[f]
 			btn.Font = Enum.Font.GothamMedium
-			btn.TextSize = 11
+			btn.TextSize = 10
 			btn.TextColor3 = Colors.TextMain
 			corner(btn, 5)
 			btn.MouseButton1Click:Connect(function()
@@ -45712,6 +47036,26 @@ do
 				refreshFeatureList()
 			end)
 			btn.Name = "FilterBtn"
+		end
+		-- V72 C2: Kombinierbare Multi-Select Filter-Chips (z.B. Risky + Ohne Bind)
+		for i, cf in ipairs(chipFilters) do
+			local cBtn = Instance.new("TextButton", filterBar)
+			cBtn.Size = UDim2.fromOffset(66, 26)
+			cBtn.Position = UDim2.fromOffset(250 + (i - 1) * 69, 0)
+			cBtn.BackgroundColor3 = Env.ActiveChips[cf] and Colors.AccentDim or Colors.ElementBg
+			cBtn.BorderSizePixel = 0
+			cBtn.Text = filterLabels[cf]
+			cBtn.Font = Enum.Font.GothamBold
+			cBtn.TextSize = 10
+			cBtn.TextColor3 = Env.ActiveChips[cf] and Color3.new(1, 1, 1) or Colors.TextMuted
+			corner(cBtn, 5)
+			cBtn.MouseButton1Click:Connect(function()
+				Env.ActiveChips[cf] = not Env.ActiveChips[cf] or nil
+				cBtn.BackgroundColor3 = Env.ActiveChips[cf] and Colors.AccentDim or Colors.ElementBg
+				cBtn.TextColor3 = Env.ActiveChips[cf] and Color3.new(1, 1, 1) or Colors.TextMuted
+				refreshFeatureList()
+			end)
+			cBtn.Name = "ChipBtn"
 		end
 
 		-- V66 Sortier-Button (Name / Status / Recent)
@@ -45947,29 +47291,37 @@ do
 		local missing: { string } = {}
 		local function applyList(list: { string }?, desired: boolean): number
 			local count = 0
-			for _, lbl in ipairs(list or {}) do
-				local found = false
-				for _, w in pairs(Env.AllTogglesMap) do
-					if w and w.Label == lbl and w.Set then
-						found = true
-						if Env.ApplyWidgetChange(w, desired, { RecordUndo = true, Silent = true }) then
-							count += 1
-						end
-						break
+			for _, ref in ipairs(list or {}) do
+				local w = Env.ResolveFeatureWidget and Env.ResolveFeatureWidget(ref)
+				if w and w.Set then
+					if Env.ApplyWidgetChange(w, desired, { RecordUndo = true, Silent = true }) then
+						count += 1
 					end
-				end
-				if not found then
-					table.insert(missing, lbl)
+				else
+					table.insert(missing, ref)
 				end
 			end
 			return count
 		end
-		-- Reihenfolge: Forbidden zuerst aus, dann Optional (falls nicht onlyPriority), dann Priority (MUSS gewinnt)
-		if not onlyPriority then
-			forbOff = applyList(tpl.Forbidden, false)
-			optOn = applyList(tpl.Optional, true)
+		-- V72 E5: Automatischer Profil-Snapshot vor dem Anwenden (fuer 1-Klick-Rollback)
+		if not Env.Testing and Env.ExportProfile then
+			local okSnap, snapData = pcall(Env.ExportProfile)
+			if okSnap and type(snapData) == "string" then
+				local snapName = templateName .. "_Autosave_" .. os.date("%H%M%S")
+				table.insert(Env.TemplateSnapshots, 1, { Name = snapName, Time = os.date("%H:%M:%S"), Data = snapData })
+				while #Env.TemplateSnapshots > 10 do
+					table.remove(Env.TemplateSnapshots)
+				end
+			end
 		end
-		prioOn = applyList(tpl.Priority, true)
+		-- V72: Fehler-sichere Undo-Transaktion + Reihenfolge: Forbidden IMMER zuerst aus -> Priority an -> Optional an
+		Env.RunUndoTransaction("Loadout: " .. templateName, function()
+			forbOff = applyList(tpl.Forbidden, false)
+			prioOn = applyList(tpl.Priority, true)
+			if not onlyPriority then
+				optOn = applyList(tpl.Optional, true)
+			end
+		end)
 		refreshFeatureList()
 		if Env.Notify then
 			local summary = string.format("%d MUSS an, %d optional an, %d verboten aus", prioOn, optOn, forbOff)
@@ -46066,10 +47418,50 @@ do
 	Env.RegisterCleanup("V67FeatureList", Env.CloseFeatureList)
 end
 
--- V68: Einmalige FeatureDeps-Validierung nach Widget-Registrierung
+-- V72: Periodischer ToastMutes-Pruner + Batched Property Writes (D2) + Global ScriptContext.Error Handler (B3)
+if Env.OnHeartbeat then
+	Env.OnHeartbeat("ToastMutesPrune", function()
+		if Env.PruneToastMutes then
+			Env.PruneToastMutes()
+		end
+	end, 10, 10)
+	Env.OnHeartbeat("BatchedWrites", function(dt)
+		Runtime.LastFrameTime = dt
+		if Env.FlushQueuedWrites then
+			Env.FlushQueuedWrites()
+		end
+	end, 0, 0)
+end
+
+pcall(function()
+	local sc = game:GetService("ScriptContext")
+	if sc and sc.Error then
+		TrackConn(sc.Error:Connect(function(message, trace, scriptObj)
+			if not State.Running then
+				return
+			end
+			if not scriptObj or string.find(tostring(scriptObj.Name), "GamePro", 1, true) then
+				pcall(Runtime.Log, "ERROR", tostring(message) .. "
+" .. tostring(trace), "ScriptContext")
+			end
+		end))
+	end
+end)
+
+-- V72: ConfigKey-Normalisierung (Bug 3), FeatureDeps-Validierung & stiller Auto-Self-Test beim Start (B1)
 task.defer(function()
-	if State.Running and Env.ValidateFeatureDeps then
-		pcall(Env.ValidateFeatureDeps)
+	if State.Running then
+		if Env.NormalizeFeatureDeps then
+			pcall(Env.NormalizeFeatureDeps)
+		end
+		if Env.ValidateFeatureDeps then
+			pcall(Env.ValidateFeatureDeps)
+		end
+	end
+end)
+task.delay(2, function()
+	if State.Running and Env.RunSelfTests then
+		pcall(Env.RunSelfTests, true)
 	end
 end)
 
@@ -46089,7 +47481,52 @@ do
 end
 
 --[[
-Änderungen in GamePro 70.1.0 für PC (Hotfix)
+Änderungen in GamePro 72.0.0 für PC
+
+• Kritische Bugfixes aus V71-Analyse
+  - ActiveUndoTx-Leak behoben: Env.RunUndoTransaction(label, fn) + 30s Auto-Abort-Watchdog + StartedAt.
+  - stepHistory Transaktions-Reihenfolge korrigiert: Undo rueckwaerts (N..1), Redo vorwaerts (1..N).
+  - Weighted Undo-Stack-Limit: Zaehlt Einzel-Items in Transaktionen statt jede Transaktion als 1.
+  - Runtime.Log Defensive Guard schreibt jetzt auch in Env.DevLogs (UI-Log & Diagnostics bleiben intakt).
+  - Dual-Mode Registry + Env.NormalizeFeatureDeps() migriert FeatureDeps automatisch auf ConfigKeys beim Start.
+  - Zusaetzlicher 20s ToastMutes Auto-Pruner direkt nach den Defensive Guards.
+
+• Neue V72 Stabilitaet, UX, Performance & Features
+  - Circuit-Breaker fuer Widget-Setter (sperrt Widgets nach 5 Fehlern in Folge + Breaker-Reset-Button).
+  - Globaler ScriptContext.Error Handler fuer GamePro-Stacktraces im DevLog.
+  - Erweiterter Self-Test-Runner (Env.RunSelfTests) inkl. stillem Auto-Check beim Start.
+  - Zentrale Command-Registry (Env.Commands + Env.RunCommand) fuer Strg+K ('> fly on', '> fix health', '> keybinds', '> heatmap', ...).
+  - Multi-Select Filter-Chips in der F2-Liste (Env.ActiveChips: kombinierbar z.B. Risky + Ohne Bind).
+  - Toast-Action-Buttons mit optionalem Icon & Hover-Hervorhebung.
+  - Widget-Getter-Cache (Env.GetWidgetValueCached, 100ms TTL), Batched Property Writes (Env.QueueWrite) & Adaptive ESP-Intervall (Env.ComputeESPInterval).
+  - Server-Aktionen-Audit (Env.ServerActions) direkt im Config-Health-Score integriert.
+  - Keybind-Matrix-Editor (Env.OpenKeybindMatrix), Session-Heatmap (Env.OpenSessionHeatmap), klickbare Konflikt-Matrix,
+    automatische Template-Snapshots mit Rollback (Env.RestoreLastTemplateSnapshot) & filterbarer Changelog-Viewer (Alle/Fix/Feat).
+
+Historie — Änderungen in GamePro 71.0.0 für PC
+
+• Bugfixes & Haertung aus V70.1-Analyse
+  - Defensive Guards vervollstaendigt: Runtime.Finite, Runtime.Round, Runtime.ToggleAllowed,
+    Runtime.Log & Runtime.ValidateWidgetValue direkt nach local Runtime = {} abgesichert.
+  - ConfigKey-stabile Feature-Aufloesung (Env.ResolveFeatureWidget / Env.GetCanonicalFeatureKey)
+    fuer FeatureDeps, AutoEnableDeps, ProfileTemplates & OpenLoadoutPreview (i18n- und umbenennungssicher).
+  - ActionMacroBuffer auf 200 Schritte begrenzt (FIFO) + 150ms Slider-Debounce gegen Speicher-/Replay-Flut.
+  - FeatureTimeline sauber auf 200 Eintraege begrenzt + Cleanup-Hook.
+  - GP71 Loadout-Codes mit eigenem Luau-Base64 + 8-stelliger SHA-256 Signatur & Schema-Version (GP70-kompatibel).
+  - Zentraler ToastMutes-Pruner (Env.PruneToastMutes alle 10s + in Env.Notify) + Live-Status-Summary.
+  - Env.AnalyzeConfig() mit pcall-Absicherung je Widget-Getter + Erkennung aktiver FeatureDeps-Konflikte.
+  - ApplyProfileTemplate schaltet Forbidden jetzt IMMER zuerst aus (auch bei 'Nur MUSS'), gefolgt von Priority -> Optional.
+
+• Neue V71 Features
+  - Transaction Undo/Redo (Env.BeginUndoTransaction / EndUndoTransaction): Loadouts & Makros als 1 Undo-Schritt.
+  - Command Palette (Strg+K) um '>' Aktions-Befehle erweitert (> load, > export loadout, > reset deps, > conflicts, > timeline, > selftest, > changelog, > macro play).
+  - F2 Funktionsliste mit 8 Filter-Chips: Alle, An, Aus, Fav, Risky, SRV, Ohne Bind & Konflikt.
+  - Konflikt- & Abhaengigkeits-Matrix Modal (Env.OpenConflictMatrix).
+  - Macro-Player mit Speed (0.5x/1x/2x), Pause/Weiter, Stopp & Loop-Modus.
+  - Session-Recovery-Toast mit 'Wiederherstellen', 'Diff zeigen' und 'Verwerfen'.
+  - Automatisierter V71 Self-Test-Runner (Env.RunV71SelfTests) & UI-Changelog-Viewer (Env.OpenChangelogViewer).
+
+Historie — Änderungen in GamePro 70.1.0 für PC (Hotfix)
 
 • Fix fuer 'attempt to call a nil value' in Zeile 4803 (Env.RegisterCleanup("V70Timeline", ...))
   - Ursache: Der V70-Timeline- und Loadout-Preview-Block stand vor der Definition von Env.RegisterCleanup,
