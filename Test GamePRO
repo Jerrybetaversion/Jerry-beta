@@ -1,6 +1,6 @@
 --!strict
--- GamePro 66.0.0 | PC | Luau | Ein-Datei-Version für eigene bzw. autorisierte Roblox-Projekte
--- V66 Upgrade: Toast-Hover-Pause + getToastMaxStack()-Clamp, F2-Liste V66 (Fuzzy-Suche, Sortierung, Kartengroesse, Multi-Select Bulk-Toggle, Tooltips), Cinematic Loader V66 (ESC-Skip, Stage-Counter, Themes, Logo, Sound-Queue, Fehler-Stage) & --!strict Typisierung.
+-- GamePro 67.0.0 | PC | Luau | Ein-Datei-Version für eigene bzw. autorisierte Roblox-Projekte
+-- V67 Upgrade: Feature-Dependency-System, Startup/Loader Settings-UI (persisted in settings.json), Keybind-Konflikt-Erkennung, Auto-Safe-Mode bei Detection-Wellen, F2-Tastaturnavigation + Feature-Presets + Profil-Templates + Beschreibungs-Registry, 5 Toast-Positionen & Loader-Musik.
 -- Als LocalScript auf dem Client einsetzen, z. B. unter StarterPlayerScripts.
 -- F2 öffnet die Funktionsliste, Strg+L die Tastaturliste und Strg+K die Suche.
 -- Rechte Strg- oder Umschalttaste öffnet das Menü. Ende setzt zurück, Entf beendet die Sitzung.
@@ -42,7 +42,7 @@ type HudRegistry = { [GuiObject]: boolean }
 -- ============================================================================
 
 local Version = {
-	Major = 66,
+	Major = 67,
 	Minor = 0,
 	Patch = 0,
 	Name = "GamePro",
@@ -75,6 +75,7 @@ local Startup = {
 	},
 	LoaderLogo = "GP",
 	LoaderTheme = "Dark", -- "Dark" | "Light" | "HighContrast"
+	LoaderMusic = "", -- optional: rbxassetid://<ID>; stoppt automatisch beim Fade-Out
 	LoaderStages = ({
 		{ Text = "Initialisiere Umgebung...", Duration = 0.55, SoundId = "" },
 		{ Text = "Lade Konfiguration...", Duration = 0.45, SoundId = "" },
@@ -82,7 +83,7 @@ local Startup = {
 		{ Text = "Registriere Features...", Duration = 0.55, SoundId = "" },
 		{ Text = "Verbinde Services...", Duration = 0.40, SoundId = "" },
 		{ Text = "Bereit.", Duration = 0.25, SoundId = "" },
-	}) :: { { Text: string, Duration: number, SoundId: string? } },
+	}) :: { { Text: string, Duration: number, SoundId: string } },
 }
 
 if not game:IsLoaded() then
@@ -958,8 +959,29 @@ do
 	-- Erst jetzt sind die zentralen Lesefunktionen verfügbar. Noch vor dem Profilindex laden.
 	if Exec.HasFS then
 		local settings = Exec.ReadSettings(Exec)
-		if settings and settings.VerifyChecksums ~= nil then
-			Exec.SetChecksumMode(settings.VerifyChecksums, false)
+		if settings then
+			if settings.VerifyChecksums ~= nil then
+				Exec.SetChecksumMode(settings.VerifyChecksums, false)
+			end
+			if type(settings.ShowLoader) == "boolean" then
+				Startup.ShowLoader = settings.ShowLoader
+			end
+			if type(settings.LoaderTheme) == "string" and (settings.LoaderTheme == "Dark" or settings.LoaderTheme == "Light" or settings.LoaderTheme == "HighContrast") then
+				Startup.LoaderTheme = settings.LoaderTheme
+			end
+			if type(settings.LoaderLogo) == "string" and #settings.LoaderLogo > 0 and #settings.LoaderLogo <= 8 then
+				Startup.LoaderLogo = settings.LoaderLogo
+			end
+			if type(settings.LoaderMusic) == "string" then
+				Startup.LoaderMusic = settings.LoaderMusic
+			end
+			if type(settings.ToastSounds) == "table" then
+				for _, cat in ipairs({ "Neutral", "Positive", "Warning", "Critical" }) do
+					if type(settings.ToastSounds[cat]) == "string" then
+						Startup.ToastSounds[cat] = settings.ToastSounds[cat]
+					end
+				end
+			end
 		end
 	end
 
@@ -1337,6 +1359,39 @@ local Env: { [string]: any } = {
 	DetectionAttackCounts = {},
 	DetectionHistory = {},
 	DETECTION_HISTORY_MAX = CONSTANTS.DETECTION_HISTORY_MAX,
+	-- V67 Registries
+	FeatureDeps = {
+		["Enable Dummy Range"] = { conflicts = { "Anti-Fling" } },
+		["Enable Speed Multiplier"] = { conflicts = { "Fast Run" } },
+		["Fast Run"] = { conflicts = { "Enable Speed Multiplier" } },
+		["Auto-Vault"] = { conflicts = { "Flight Mode" } },
+		["Flight Mode"] = { conflicts = { "Auto-Vault" } },
+	},
+	AutoSafeModeEnabled = true,
+	AutoSafeModeTrigger = {
+		AntiFling = { threshold = 10, window = 30 },
+		AntiTeleport = { threshold = 5, window = 20 },
+		AntiKill = { threshold = 3, window = 15 },
+	},
+	DetectionTimestamps = {},
+	FeatureDescriptions = {
+		["Flight Mode"] = "Freies Fliegen durch die Luft (WASD + Space/Ctrl). Server kann blockieren.",
+		["Noclip"] = "Deaktiviert lokale Kollisionen deines Charakters.",
+		["Enable Zielkamera"] = "Zielt sanft auf Gegner im FOV-Kreis mit Smoothing.",
+		["Enable Zielvorschau"] = "Zeigt und berechnet das beste Ziel im Silent-FOV.",
+		["Enable ESP"] = "Aktiviert 2D-Boxen, Namen, Distanz, Healthbars & Skeletons.",
+		["Enable Radar"] = "Zeigt Spieler und NPCs relativ zur Kamera auf dem 2D-Radar.",
+		["Safe Mode"] = "Deaktiviert riskante Features und begrenzt Speed <= 32, Jump <= 75.",
+		["Infinite Jump"] = "Erlaubt beliebig viele Spruenge in der Luft.",
+		["Fast Run"] = "Setzt WalkSpeed direkt auf 45 (Konflikt mit Speed Multiplier).",
+		["Enable Speed Multiplier"] = "Multipliziert den Spiel-Standard-WalkSpeed.",
+	},
+	ProfileTemplates = {
+		Combat = { Icon = "⚔", Category = "Combat", Description = "Zielkamera + ESP + Target HUD", Toggles = { ["Enable Zielkamera"] = true, ["Enable ESP"] = true, ["Box"] = true, ["Show Target HUD"] = true } },
+		Stealth = { Icon = "👁", Category = "Visuals", Description = "Nur ESP & Radar, keine Combat-Mods", Toggles = { ["Enable ESP"] = true, ["Box"] = true, ["Name"] = true, ["Enable Radar"] = true, ["Enable Zielkamera"] = false, ["Enable Zielvorschau"] = false } },
+		Farming = { Icon = "💰", Category = "Movement", Description = "Speed Multiplier + Auto BunnyHop", Toggles = { ["Enable Speed Multiplier"] = true, ["Auto BunnyHop"] = true } },
+		ESPOnly = { Icon = "▣", Category = "Visuals", Description = "Kompaktes ESP-Preset (Box + Health)", Toggles = { ["Enable ESP"] = true, ["Box"] = true, ["Health Bar"] = true } },
+	},
 	LastSafeCFrame = nil,
 	LastSafeHealth = nil,
 	LastUserMoveModTime = 0,
@@ -4493,6 +4548,22 @@ function Runtime.ResetPendingBindings()
 	Env.BindingToggleObj = nil
 	Env.BindingExtraBtn = nil
 end
+function Env.FindKeybindConflict(widget, key, mod)
+	if not key then
+		return nil
+	end
+	for _, other in pairs(Env.AllTogglesMap) do
+		if other ~= widget and other.Key == key and other.Modifier == mod then
+			return other
+		end
+	end
+	for _, other in ipairs(Env.ExtraBindsList or {}) do
+		if other ~= widget and other.Key == key and other.Modifier == mod then
+			return other
+		end
+	end
+	return nil
+end
 function Runtime.ReleaseKeyForMenu(code)
 	Env.EndHold(code)
 	if not code then
@@ -6604,6 +6675,13 @@ __BUNDLE_MODULES["ui/setup"] = function(GP: GameProContext)
 			local escConn: RBXScriptConnection? = nil
 
 			local function closeLoaderImmediate()
+				if loaderMusicInst and loaderMusicInst.Parent then
+					pcall(function()
+						loaderMusicInst:Stop()
+						loaderMusicInst:Destroy()
+					end)
+					loaderMusicInst = nil
+				end
 				if ringConn then
 					ringConn:Disconnect()
 					ringConn = nil
@@ -6648,6 +6726,17 @@ __BUNDLE_MODULES["ui/setup"] = function(GP: GameProContext)
 				end)
 			end
 			playLoaderSound(Startup.SoundId)
+			local loaderMusicInst: Sound? = nil
+			if type(Startup.LoaderMusic) == "string" and Startup.LoaderMusic ~= "" then
+				pcall(function()
+					local m = Instance.new("Sound", root)
+					m.SoundId = Startup.LoaderMusic
+					m.Volume = 0.28
+					m.Looped = true
+					m:Play()
+					loaderMusicInst = m
+				end)
+			end
 
 			if not Startup.ReducedMotion then
 				ringConn = Svc.Run.RenderStepped:Connect(function(dt)
@@ -8378,6 +8467,10 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 				local h = (card.Size.Y.Offset > 0 and card.Size.Y.Offset) or CARD_HEIGHT
 				if posMode == "Bottom-Right" then
 					card.Position = UDim2.new(1, -16 - CARD_WIDTH, 1, -y - h)
+				elseif posMode == "Bottom-Left" then
+					card.Position = UDim2.new(0, 16, 1, -y - h)
+				elseif posMode == "Top-Left" then
+					card.Position = UDim2.new(0, 16, 0, y)
 				elseif posMode == "Top-Center" then
 					card.Position = UDim2.new(0.5, -math.floor(CARD_WIDTH * 0.5), 0, y)
 				else
@@ -8888,6 +8981,29 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 		local now = os.clock()
 		Env.DetectionAttackCounts[detType] = (Env.DetectionAttackCounts[detType] or 0) + 1
 		local count = Env.DetectionAttackCounts[detType]
+		-- V67: Auto-Safe-Mode bei Detection-Wellen
+		local asmCfg = Env.AutoSafeModeEnabled and Env.AutoSafeModeTrigger and Env.AutoSafeModeTrigger[detType]
+		if asmCfg and not State.SafeMode then
+			Env.DetectionTimestamps = Env.DetectionTimestamps or {}
+			local tsList = Env.DetectionTimestamps[detType]
+			if not tsList then
+				tsList = {}
+				Env.DetectionTimestamps[detType] = tsList
+			end
+			table.insert(tsList, now)
+			while tsList[1] and (now - tsList[1]) > asmCfg.window do
+				table.remove(tsList, 1)
+			end
+			if #tsList >= asmCfg.threshold then
+				table.clear(tsList)
+				if Env.EnforceSafeMode then
+					pcall(Env.EnforceSafeMode, true)
+				end
+				if Env.Notify then
+					pcall(Env.Notify, "Auto-Safe-Mode", string.format("%s (%dx in %ds) -> Safe Mode aktiviert!", tostring(detType), asmCfg.threshold, asmCfg.window), "Warn")
+				end
+			end
+		end
 		local severity = details.Severity or "Medium"
 		local verbosity = (cfg and cfg.NotifyVerbosity) or "Full"
 		local methodStr = tostring(details.Method or "Anomaly detected")
@@ -9832,6 +9948,21 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 			if not ok then
 				obj.SetVisual(previous)
 				return false
+			end
+			-- V67: Feature-Dependency-System (Konflikte automatisch aufloesen)
+			if state == true and not Env.ImportBusy and not Env.Disarming and Env.FeatureDeps then
+				local dep = Env.FeatureDeps[labelText]
+				if dep and type(dep.conflicts) == "table" then
+					for _, conflictLbl in ipairs(dep.conflicts) do
+						for _, other in pairs(Env.AllTogglesMap) do
+							if other ~= obj and other.Label == conflictLbl and other.Get and other.Get() == true then
+								if Env.SetChecked(other, false) and not Env.Testing then
+									Notify("Konflikt geloest", labelText .. " aktiviert – " .. conflictLbl .. " deaktiviert.", "Warn")
+								end
+							end
+						end
+					end
+				end
 			end
 			if
 				state ~= previous
@@ -43741,7 +43872,7 @@ __BUNDLE_MODULES["features/v61_qol_perf"] = function(GP: GameProContext)
 	end, { Gear = false })
 	-- V63 Notification-System Einstellungen & History-Panel
 	local gNotifV62 = SubIfaceRef:AddGroupbox("Left", "I", "Notifications & History")
-	gNotifV62:Dropdown("Toast-Position", { "Top-Right", "Bottom-Right", "Top-Center" }, 1, function(val)
+	gNotifV62:Dropdown("Toast-Position", { "Top-Right", "Top-Left", "Bottom-Right", "Bottom-Left", "Top-Center" }, 1, function(val)
 		State.ToastPosition = val
 		if Env.RepositionToasts then
 			Env.RepositionToasts()
@@ -43840,6 +43971,64 @@ __BUNDLE_MODULES["features/v61_qol_perf"] = function(GP: GameProContext)
 					table.clear(Env._NotifyHistory)
 				end
 				refreshToastHistory()
+			end,
+		},
+	})
+	-- V67 Startup, Loader & Auto-Safe-Mode Settings-UI (speichert in settings.json)
+	local gStartupV67 = SubIfaceRef:AddGroupbox("Right", "S", "V67 Startup & Loader Settings")
+	gStartupV67:Toggle("Loader beim Start anzeigen", GP.Startup.ShowLoader == true, function(s)
+		GP.Startup.ShowLoader = s
+		if GP.Exec and GP.Exec.HasFS then
+			GP.Exec.UpdateSettings(GP.Exec, { ShowLoader = s })
+		end
+	end, { Gear = false, KeepOnDisarm = true })
+	gStartupV67:Dropdown("Loader-Theme", { "Dark", "Light", "HighContrast" }, 1, function(val)
+		GP.Startup.LoaderTheme = val
+		if GP.Exec and GP.Exec.HasFS then
+			GP.Exec.UpdateSettings(GP.Exec, { LoaderTheme = val })
+		end
+	end)
+	gStartupV67:Dropdown("VerifyChecksums Modus", { "warn", "reject", "off" }, 1, function(val)
+		if GP.Exec and GP.Exec.SetChecksumMode then
+			GP.Exec.SetChecksumMode(val, true)
+		end
+	end)
+	gStartupV67:Toggle("Auto-Safe-Mode bei Detection-Wellen", true, function(s)
+		Env.AutoSafeModeEnabled = s
+	end, { Gear = false, KeepOnDisarm = true })
+	gStartupV67:ButtonRow({
+		{
+			Text = "Preset: Combat",
+			OnClick = function()
+				if Env.ApplyProfileTemplate then
+					Env.ApplyProfileTemplate("Combat")
+				end
+			end,
+		},
+		{
+			Text = "Preset: Stealth",
+			OnClick = function()
+				if Env.ApplyProfileTemplate then
+					Env.ApplyProfileTemplate("Stealth")
+				end
+			end,
+		},
+	})
+	gStartupV67:ButtonRow({
+		{
+			Text = "Preset: Farming",
+			OnClick = function()
+				if Env.ApplyProfileTemplate then
+					Env.ApplyProfileTemplate("Farming")
+				end
+			end,
+		},
+		{
+			Text = "Preset: ESPOnly",
+			OnClick = function()
+				if Env.ApplyProfileTemplate then
+					Env.ApplyProfileTemplate("ESPOnly")
+				end
 			end,
 		},
 	})
@@ -44418,15 +44607,13 @@ do
 			end
 		end
 
-		-- V66 Tooltips mit Kurzbeschreibung pro Feature
+		-- V67 Tooltips mit FeatureDescriptions-Registry
 		card.MouseEnter:Connect(function()
 			if UI.tooltip and UI.tooltip.Parent then
-				local desc = string.format(
-					"%s [%s]%s  ·  Klick: Toggle | Shift+Klick: Auswahl | Rechtsklick: Keybind",
-					entry.Label,
-					entry.Category,
-					entry.Risky and " (Risky)" or ""
-				)
+				local regDesc = Env.FeatureDescriptions and Env.FeatureDescriptions[entry.Label]
+				local desc = regDesc
+					and string.format("%s [%s]%s\n%s", entry.Label, entry.Category, entry.Risky and " (Risky)" or "", regDesc)
+					or string.format("%s [%s]%s  ·  Klick: Toggle | Shift+Klick: Auswahl | Rechtsklick: Keybind", entry.Label, entry.Category, entry.Risky and " (Risky)" or "")
 				UI.tooltip.Text = desc
 				local pos = card.AbsolutePosition
 				UI.tooltip.Position = UDim2.fromOffset(pos.X, math.max(8, pos.Y - 30))
@@ -44881,7 +45068,110 @@ do
 		FeatureListState.Open = true
 	end
 
-	Env.RegisterCleanup("V66FeatureList", Env.CloseFeatureList)
+	function Env.ApplyProfileTemplate(templateName: string)
+		local tpl = Env.ProfileTemplates and Env.ProfileTemplates[templateName]
+		if not tpl or type(tpl.Toggles) ~= "table" then
+			return 0
+		end
+		local applied = 0
+		for lbl, val in pairs(tpl.Toggles) do
+			for _, w in pairs(Env.AllTogglesMap) do
+				if w and w.Label == lbl and w.Set then
+					if Env.ApplyWidgetChange(w, val, { RecordUndo = true }) then
+						applied += 1
+					end
+				end
+			end
+		end
+		refreshFeatureList()
+		if Env.Notify then
+			Env.Notify(tpl.Icon .. " Preset: " .. templateName, string.format("%s (%d Features gesetzt).", tpl.Description, applied), "Success")
+		end
+		return applied
+	end
+
+	-- V67: Tastaturnavigation fuer F2-Liste (Up/Down/Enter/Space/Ctrl+F/ESC)
+	local kbIdx = 0
+	local function getVisibleEntries()
+		local vis = {}
+		for _, e in pairs(FeatureListState.Cards) do
+			if e.Card and e.Card.Parent and e.Card.Visible then
+				table.insert(vis, e)
+			end
+		end
+		table.sort(vis, function(a, b)
+			return string.lower(a.Label) < string.lower(b.Label)
+		end)
+		return vis
+	end
+	TrackConn(Svc.UIS.InputBegan:Connect(function(inp, gp)
+		if not FeatureListState.Open or not FeatureListState.Root or not FeatureListState.Root.Parent then
+			return
+		end
+		if inp.KeyCode == Enum.KeyCode.Escape then
+			Env.ToggleFeatureList()
+			return
+		end
+		if inp.KeyCode == Enum.KeyCode.F and (Svc.UIS:IsKeyDown(Enum.KeyCode.LeftControl) or Svc.UIS:IsKeyDown(Enum.KeyCode.RightControl)) then
+			local box = FeatureListState.Root:FindFirstChildOfClass("TextBox")
+			for _, d in ipairs(FeatureListState.Root:GetDescendants()) do
+				if d:IsA("TextBox") then
+					box = d
+					break
+				end
+			end
+			if box then
+				box:CaptureFocus()
+			end
+			return
+		end
+		if gp then
+			return
+		end
+		local vis = getVisibleEntries()
+		if #vis == 0 then
+			return
+		end
+		if inp.KeyCode == Enum.KeyCode.Down then
+			kbIdx = (kbIdx % #vis) + 1
+			local cur = vis[kbIdx]
+			if cur and Env.Notify then
+				-- Highlight current card subtly
+				for _, e in ipairs(vis) do
+					if e.Refresh then
+						e.Refresh()
+					end
+				end
+				cur.Card.BackgroundColor3 = Colors.ActiveTabBg
+			end
+		elseif inp.KeyCode == Enum.KeyCode.Up then
+			kbIdx = ((kbIdx - 2) % #vis) + 1
+			local cur = vis[kbIdx]
+			if cur then
+				for _, e in ipairs(vis) do
+					if e.Refresh then
+						e.Refresh()
+					end
+				end
+				cur.Card.BackgroundColor3 = Colors.ActiveTabBg
+			end
+		elseif inp.KeyCode == Enum.KeyCode.Return and vis[kbIdx] then
+			local cur = vis[kbIdx]
+			if cur.Kind == "toggle" and cur.Widget and cur.Widget.Get then
+				Env.ApplyWidgetChange(cur.Widget, not cur.Widget.Get(), { RecordUndo = true })
+				cur.Refresh()
+			end
+		elseif inp.KeyCode == Enum.KeyCode.Space and vis[kbIdx] then
+			local cur = vis[kbIdx]
+			Env.Favorites[cur.ConfigKey] = not Env.Favorites[cur.ConfigKey] or nil
+			cur.Fav = Env.Favorites[cur.ConfigKey] == true
+			if Env.Notify then
+				Env.Notify("Favoriten", cur.Label .. (cur.Fav and " als Favorit markiert." or " aus Favoriten entfernt."), "Info")
+			end
+		end
+	end))
+
+	Env.RegisterCleanup("V67FeatureList", Env.CloseFeatureList)
 end
 
 -- V65: Bootstrap & Checksum-Status
@@ -44900,7 +45190,29 @@ do
 end
 
 --[[
-Änderungen in GamePro 66.0.0 für PC
+Änderungen in GamePro 67.0.0 für PC
+
+• Feature-Dependency-System (Env.FeatureDeps)
+  - Loest Konflikte beim Aktivieren automatisch auf (z.B. KillAura vs. Anti-Fling, SpeedMultiplier vs. FastRun,
+    Auto-Vault vs. Fly) und informiert per Toast.
+
+• Startup & Loader Settings-UI (GamePro/settings.json)
+  - Neuer Bereich "V67 Startup & Loader Settings" unter Personalisation -> Theme & Lang fuer ShowLoader,
+    Loader-Theme (Dark/Light/HighContrast), VerifyChecksums-Modus, Auto-Safe-Mode und 1-Klick-Presets
+    (Combat, Stealth, Farming, ESPOnly) – persistent gespeichert in settings.json und beim Start geladen.
+
+• Auto-Safe-Mode bei Detection-Wellen & Keybind-Konflikt-Helper
+  - Env.AutoSafeModeTrigger aktiviert bei wiederholten Anti-Troll-Treffern (AntiFling 10/30s, AntiTeleport 5/20s,
+    AntiKill 3/15s) automatisch den Safe Mode.
+  - Env.FindKeybindConflict prueft doppelte Tastenbelegungen ueber alle Toggles und Extra-Binds.
+
+• F2-Funktionsliste V67, 5 Toast-Positionen & Loader-Musik
+  - Tastaturnavigation in der F2-Liste (Up/Down, Enter = Toggle, Space = Favorit, Strg+F = Suche, ESC = Schliessen),
+    Env.FeatureDescriptions-Registry fuer Tooltips und Env.ProfileTemplates mit Icons.
+  - Toast-Position auf alle 4 Ecken + Top-Center erweitert (Top-Right, Top-Left, Bottom-Right, Bottom-Left, Top-Center).
+  - Optionale Loader-Musik (Startup.LoaderMusic) mit sauberem Stop beim Fade-Out; SoundId: string unter --!strict korrigiert.
+
+Historie — Änderungen in GamePro 66.0.0 für PC
 
 • Bugfixes aus V65-Analyse
   - getToastMaxStack()-Helper clampt State.ToastMaxStack immer sauber auf 1–8 (auch nach manuell editierten Profilen).
