@@ -1,6 +1,6 @@
 --!strict
--- GamePro 68.0.0 | PC | Luau | Ein-Datei-Version für eigene bzw. autorisierte Roblox-Projekte
--- V68 Upgrade: Exakte FeatureDeps-Labels + ValidateFeatureDeps() + Auto-Discovery, Toast-Aktions-Buttons (Gmail-Style), Keybind-Vorschlag (ProposeFreeKey), Session-Recovery, Feature-Usage-Tracking mit Keybind-Vorschlag, Live-Preview Settings (Loader testen) & ForceDefaultSettings.
+-- GamePro 67.0.0 | PC | Luau | Ein-Datei-Version für eigene bzw. autorisierte Roblox-Projekte
+-- V67 Upgrade: Feature-Dependency-System, Startup/Loader Settings-UI (persisted in settings.json), Keybind-Konflikt-Erkennung, Auto-Safe-Mode bei Detection-Wellen, F2-Tastaturnavigation + Feature-Presets + Profil-Templates + Beschreibungs-Registry, 5 Toast-Positionen & Loader-Musik.
 -- Als LocalScript auf dem Client einsetzen, z. B. unter StarterPlayerScripts.
 -- F2 öffnet die Funktionsliste, Strg+L die Tastaturliste und Strg+K die Suche.
 -- Rechte Strg- oder Umschalttaste öffnet das Menü. Ende setzt zurück, Entf beendet die Sitzung.
@@ -42,7 +42,7 @@ type HudRegistry = { [GuiObject]: boolean }
 -- ============================================================================
 
 local Version = {
-	Major = 68,
+	Major = 67,
 	Minor = 0,
 	Patch = 0,
 	Name = "GamePro",
@@ -73,18 +73,17 @@ local Startup = {
 		Warning = "", -- optional: rbxassetid://<ID> (Warn, Combat, Movement)
 		Critical = "", -- optional: rbxassetid://<ID> (Error, Detection)
 	},
-	ForceDefaultSettings = false, -- true = ignoriert settings.json beim Start
 	LoaderLogo = "GP",
 	LoaderTheme = "Dark", -- "Dark" | "Light" | "HighContrast"
 	LoaderMusic = "", -- optional: rbxassetid://<ID>; stoppt automatisch beim Fade-Out
 	LoaderStages = ({
-		{ Text = "Initialisiere Umgebung...", Duration = 0.55, SoundId = nil },
-		{ Text = "Lade Konfiguration...", Duration = 0.45, SoundId = nil },
-		{ Text = "Pruefe Integritaet...", Duration = 0.45, SoundId = nil },
-		{ Text = "Registriere Features...", Duration = 0.55, SoundId = nil },
-		{ Text = "Verbinde Services...", Duration = 0.40, SoundId = nil },
-		{ Text = "Bereit.", Duration = 0.25, SoundId = nil },
-	}) :: { { Text: string, Duration: number, SoundId: string? } },
+		{ Text = "Initialisiere Umgebung...", Duration = 0.55, SoundId = "" },
+		{ Text = "Lade Konfiguration...", Duration = 0.45, SoundId = "" },
+		{ Text = "Pruefe Integritaet...", Duration = 0.45, SoundId = "" },
+		{ Text = "Registriere Features...", Duration = 0.55, SoundId = "" },
+		{ Text = "Verbinde Services...", Duration = 0.40, SoundId = "" },
+		{ Text = "Bereit.", Duration = 0.25, SoundId = "" },
+	}) :: { { Text: string, Duration: number, SoundId: string } },
 }
 
 if not game:IsLoaded() then
@@ -958,7 +957,7 @@ do
 	end
 
 	-- Erst jetzt sind die zentralen Lesefunktionen verfügbar. Noch vor dem Profilindex laden.
-	if Exec.HasFS and not Startup.ForceDefaultSettings then
+	if Exec.HasFS then
 		local settings = Exec.ReadSettings(Exec)
 		if settings then
 			if settings.VerifyChecksums ~= nil then
@@ -1362,14 +1361,12 @@ local Env: { [string]: any } = {
 	DETECTION_HISTORY_MAX = CONSTANTS.DETECTION_HISTORY_MAX,
 	-- V67 Registries
 	FeatureDeps = {
-		["Enable Dummy Range"] = { conflicts = { "Anti-Fling (Physics Shield)", "Anti-Fling (V60 Detailed)" } },
+		["Enable Dummy Range"] = { conflicts = { "Anti-Fling" } },
 		["Enable Speed Multiplier"] = { conflicts = { "Fast Run" } },
 		["Fast Run"] = { conflicts = { "Enable Speed Multiplier" } },
-		["Vault / Auto-Climb (niedrige Waende)"] = { conflicts = { "Flight Mode" } },
-		["Flight Mode"] = { conflicts = { "Vault / Auto-Climb (niedrige Waende)" } },
+		["Auto-Vault"] = { conflicts = { "Flight Mode" } },
+		["Flight Mode"] = { conflicts = { "Auto-Vault" } },
 	},
-	FeatureUsage = {},
-	UserDismissedSuggestion = {},
 	AutoSafeModeEnabled = true,
 	AutoSafeModeTrigger = {
 		AntiFling = { threshold = 10, window = 30 },
@@ -4551,170 +4548,6 @@ function Runtime.ResetPendingBindings()
 	Env.BindingToggleObj = nil
 	Env.BindingExtraBtn = nil
 end
-function Env.ProposeFreeKey(busyKey)
-	local candidates = {
-		Enum.KeyCode.G, Enum.KeyCode.H, Enum.KeyCode.J, Enum.KeyCode.K,
-		Enum.KeyCode.L, Enum.KeyCode.U, Enum.KeyCode.I, Enum.KeyCode.O,
-		Enum.KeyCode.V, Enum.KeyCode.B, Enum.KeyCode.N, Enum.KeyCode.M,
-	}
-	for _, code in ipairs(candidates) do
-		if code ~= busyKey then
-			local busy = false
-			for _, w in pairs(Env.AllTogglesMap) do
-				if w and w.Key == code and w.Modifier == nil then
-					busy = true
-					break
-				end
-			end
-			if not busy then
-				for _, b in ipairs(Env.ExtraBindsList or {}) do
-					if b and b.Key == code and b.Modifier == nil then
-						busy = true
-						break
-					end
-				end
-			end
-			if not busy then
-				return code
-			end
-		end
-	end
-	return nil
-end
-
-function Env.GetFeatureDescription(label: string, configKey: string?): string
-	if Env.FeatureDescriptions and Env.FeatureDescriptions[label] then
-		return Env.FeatureDescriptions[label]
-	end
-	local norm = string.lower(label):gsub("[^%w]", "")
-	local impl = (configKey and Env.ImplementedFeatures and Env.ImplementedFeatures[configKey]) or nil
-	if not impl and Env.ImplementedFeatures then
-		for k, v in pairs(Env.ImplementedFeatures) do
-			if string.find(norm, string.lower(k), 1, true) then
-				impl = v
-				break
-			end
-		end
-	end
-	if impl == "local" then
-		return "Client-seitig (lokal) – kein Server-Support noetig."
-	elseif impl == "server-dependent" then
-		return "Server-abhaengig – kann vom Server abgelehnt oder ueberschrieben werden."
-	elseif impl == "partial" then
-		return "Teilweise implementiert – funktioniert in den meisten Spielen."
-	end
-	return "Keine Beschreibung verfuegbar."
-end
-
-function Env.ValidateFeatureDeps()
-	local knownLabels: { [string]: boolean } = {}
-	for _, w in pairs(Env.AllTogglesMap) do
-		if w and type(w.Label) == "string" then
-			knownLabels[w.Label] = true
-		end
-	end
-	local missing = {}
-	for label, dep in pairs(Env.FeatureDeps or {}) do
-		if not knownLabels[label] then
-			table.insert(missing, "FEATURE: " .. label)
-		end
-		for _, conflict in ipairs(dep.conflicts or {}) do
-			if not knownLabels[conflict] then
-				table.insert(missing, "CONFLICT: " .. conflict .. " (in " .. label .. ")")
-			end
-		end
-	end
-	if #missing > 0 then
-		warn("[GamePro] FeatureDeps: " .. #missing .. " Labels nicht gefunden:")
-		for _, m in ipairs(missing) do
-			warn("  - " .. m)
-		end
-	end
-	return #missing == 0, missing
-end
-
-function Env.TrackUsage(configKey: string, widget: any)
-	if Env.Testing or Env.ImportBusy or Env.Disarming or type(configKey) ~= "string" then
-		return
-	end
-	Env.FeatureUsage = Env.FeatureUsage or {}
-	Env.UserDismissedSuggestion = Env.UserDismissedSuggestion or {}
-	local count = (Env.FeatureUsage[configKey] or 0) + 1
-	Env.FeatureUsage[configKey] = count
-	if count == 10 and widget and not widget.Key and not Env.UserDismissedSuggestion[configKey] then
-		if Env.Notify then
-			Env.Notify(
-				"Keybind-Vorschlag",
-				string.format("%s wurde %d× aktiviert. Keybind setzen?", tostring(widget.Label or configKey), count),
-				"Info",
-				{
-					Duration = 6,
-					Actions = {
-						{
-							Label = "Ja (setzen)",
-							Callback = function()
-								local free = Env.ProposeFreeKey(nil)
-								if free and widget then
-									widget.Key = free
-									widget.Modifier = nil
-									if widget.BindBtn then
-										widget.BindBtn.Text = Runtime.BindingLabel(free, nil, true)
-										widget.BindBtn.TextColor3 = Colors.Accent
-										widget.BindBtn.Visible = true
-									end
-									Env.Notify("Keybind gesetzt", tostring(widget.Label) .. " -> [" .. free.Name .. "]", "Success")
-								end
-							end,
-						},
-						{
-							Label = "Nie",
-							Callback = function()
-								Env.UserDismissedSuggestion[configKey] = true
-							end,
-						},
-					},
-				}
-			)
-		end
-	end
-end
-
-function Env.TryRecoverSession()
-	if not Exec or not Exec.HasFS or not Exec.UnsavedRecoveryFile then
-		return false
-	end
-	local raw, status = Exec.ReadChecked(Exec, Exec.UnsavedRecoveryFile)
-	if status ~= "OK" or type(raw) ~= "string" then
-		return false
-	end
-	local ok, obj = pcall(Svc.Http.JSONDecode, Svc.Http, raw)
-	if not ok or type(obj) ~= "table" then
-		return false
-	end
-	Env.RecoveredSession = obj
-	if Env.Notify then
-		Env.Notify(
-			"Session-Recovery",
-			"Nicht gespeicherte Sitzung gefunden. Wiederherstellen oder verwerfen?",
-			"Recovery",
-			{
-				Duration = 7,
-				Actions = {
-					{
-						Label = "Verwerfen",
-						Callback = function()
-							Env.RecoveredSession = nil
-							pcall(Exec.SafeDelFile, Exec.UnsavedRecoveryFile)
-							Env.Notify("Session-Recovery", "Wiederherstellungsdaten verworfen.", "Info")
-						end,
-					},
-				},
-			}
-		)
-	end
-	return true
-end
-
 function Env.FindKeybindConflict(widget, key, mod)
 	if not key then
 		return nil
@@ -8837,11 +8670,9 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 		local accentCol, bgCol, strokeCol = resolveToastColors(info)
 		local animationName = opts.Animation or info.Animation or "FadeIn"
 
-		local hasActions = type(opts.Actions) == "table" and #opts.Actions > 0
-		local cardH = hasActions and (CARD_HEIGHT + 28) or CARD_HEIGHT
 		local card = Instance.new("Frame")
 		card.Name = "Toast_" .. sevName
-		card.Size = UDim2.fromOffset(CARD_WIDTH, cardH)
+		card.Size = UDim2.fromOffset(CARD_WIDTH, CARD_HEIGHT)
 		card.Position = UDim2.new(1, -16 - CARD_WIDTH, 0, 16)
 		card.BackgroundColor3 = bgCol
 		card.BackgroundTransparency = 0
@@ -9001,44 +8832,6 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 			end
 			dismissToast(entry)
 		end)
-
-		-- V68: Gmail-Style Aktions-Buttons direkt im Toast
-		if hasActions then
-			local actRow = Instance.new("Frame", card)
-			actRow.Name = "ActionsRow"
-			actRow.Size = UDim2.new(1, -64, 0, 22)
-			actRow.Position = UDim2.new(0, 56, 1, -30)
-			actRow.BackgroundTransparency = 1
-			actRow.ZIndex = card.ZIndex + 3
-			local aLayout = Instance.new("UIListLayout", actRow)
-			aLayout.FillDirection = Enum.FillDirection.Horizontal
-			aLayout.Padding = UDim.new(0, 6)
-			for idx, act in ipairs(opts.Actions) do
-				if idx <= 3 and type(act) == "table" and type(act.Label) == "string" then
-					local aBtn = Instance.new("TextButton", actRow)
-					aBtn.Size = UDim2.new(0, 0, 1, 0)
-					aBtn.AutomaticSize = Enum.AutomaticSize.X
-					aBtn.BackgroundColor3 = accentCol
-					aBtn.BackgroundTransparency = 0.78
-					aBtn.BorderSizePixel = 0
-					aBtn.Text = act.Label
-					aBtn.Font = Enum.Font.GothamBold
-					aBtn.TextSize = 10
-					aBtn.TextColor3 = accentCol
-					aBtn.ZIndex = card.ZIndex + 4
-					corner(aBtn, 4)
-					local aPad = Instance.new("UIPadding", aBtn)
-					aPad.PaddingLeft = UDim.new(0, 8)
-					aPad.PaddingRight = UDim.new(0, 8)
-					aBtn.MouseButton1Click:Connect(function()
-						if type(act.Callback) == "function" then
-							Runtime.Safe("ToastAction/" .. act.Label, act.Callback)
-						end
-						dismissToast(entry)
-					end)
-				end
-			end
-		end
 
 		repositionToasts()
 		local animFn = NotifyAnimations[animationName] or NotifyAnimations.FadeIn
@@ -10179,9 +9972,6 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 				and Env.RecordRecentFeature
 			then
 				Env.RecordRecentFeature(obj.ConfigKey or uniqueKey, labelText)
-			end
-			if state == true and state ~= previous and Env.TrackUsage then
-				Env.TrackUsage(obj.ConfigKey or uniqueKey, obj)
 			end
 			if
 				not Env.ImportBusy
@@ -44242,27 +44032,6 @@ __BUNDLE_MODULES["features/v61_qol_perf"] = function(GP: GameProContext)
 			end,
 		},
 	})
-	gStartupV67:ButtonRow({
-		{
-			Text = "FeatureDeps pruefen",
-			OnClick = function()
-				local ok, miss = Env.ValidateFeatureDeps()
-				Env.Notify("FeatureDeps Self-Check", ok and "Alle Labels gueltig!" or (#miss .. " Labels fehlen (Output pruefen)."), ok and "Success" or "Warn")
-			end,
-		},
-		{
-			Text = "Action-Toast testen",
-			OnClick = function()
-				Env.Notify("V68 Action-Toast", "Klicke einen Button direkt im Toast!", "Save", {
-					Duration = 6,
-					Actions = {
-						{ Label = "F2 oeffnen", Callback = function() if Env.ToggleFeatureList then Env.ToggleFeatureList() end end },
-						{ Label = "OK", Callback = function() end },
-					},
-				})
-			end,
-		},
-	})
 	gNotifV62:FullButton("Schnelltest: Alle 11 Typen + Edge-Case", function()
 		task.spawn(function()
 			local suite = {
@@ -44838,11 +44607,14 @@ do
 			end
 		end
 
-		-- V68 Tooltips mit Env.GetFeatureDescription (inkl. ImplementedFeatures-Fallback)
+		-- V67 Tooltips mit FeatureDescriptions-Registry
 		card.MouseEnter:Connect(function()
 			if UI.tooltip and UI.tooltip.Parent then
-				local regDesc = Env.GetFeatureDescription(entry.Label, entry.ConfigKey)
-				UI.tooltip.Text = string.format("%s [%s]%s\n%s", entry.Label, entry.Category, entry.Risky and " (Risky)" or "", regDesc)
+				local regDesc = Env.FeatureDescriptions and Env.FeatureDescriptions[entry.Label]
+				local desc = regDesc
+					and string.format("%s [%s]%s\n%s", entry.Label, entry.Category, entry.Risky and " (Risky)" or "", regDesc)
+					or string.format("%s [%s]%s  ·  Klick: Toggle | Shift+Klick: Auswahl | Rechtsklick: Keybind", entry.Label, entry.Category, entry.Risky and " (Risky)" or "")
+				UI.tooltip.Text = desc
 				local pos = card.AbsolutePosition
 				UI.tooltip.Position = UDim2.fromOffset(pos.X, math.max(8, pos.Y - 30))
 				UI.tooltip.Visible = true
@@ -45302,29 +45074,18 @@ do
 			return 0
 		end
 		local applied = 0
-		local missing: { string } = {}
 		for lbl, val in pairs(tpl.Toggles) do
-			local found = false
 			for _, w in pairs(Env.AllTogglesMap) do
 				if w and w.Label == lbl and w.Set then
-					found = true
 					if Env.ApplyWidgetChange(w, val, { RecordUndo = true }) then
 						applied += 1
 					end
-					break
 				end
-			end
-			if not found then
-				table.insert(missing, lbl)
 			end
 		end
 		refreshFeatureList()
 		if Env.Notify then
-			if #missing > 0 then
-				Env.Notify(tpl.Icon .. " Preset: " .. templateName, string.format("%d gesetzt, %d fehlend: %s", applied, #missing, table.concat(missing, ", ")), "Warn")
-			else
-				Env.Notify(tpl.Icon .. " Preset: " .. templateName, string.format("%s (%d Features gesetzt).", tpl.Description, applied), "Success")
-			end
+			Env.Notify(tpl.Icon .. " Preset: " .. templateName, string.format("%s (%d Features gesetzt).", tpl.Description, applied), "Success")
 		end
 		return applied
 	end
@@ -45413,14 +45174,7 @@ do
 	Env.RegisterCleanup("V67FeatureList", Env.CloseFeatureList)
 end
 
--- V68: Einmalige FeatureDeps-Validierung nach Widget-Registrierung
-task.defer(function()
-	if State.Running and Env.ValidateFeatureDeps then
-		pcall(Env.ValidateFeatureDeps)
-	end
-end)
-
--- V68: Bootstrap & Checksum-Status
+-- V65: Bootstrap & Checksum-Status
 do
 	if Env.Bootstrap then
 		local okBoot, bootRes = xpcall(function()
@@ -45436,24 +45190,7 @@ do
 end
 
 --[[
-Änderungen in GamePro 68.0.0 für PC
-
-• Bugfixes aus V67-Analyse
-  - FeatureDeps auf exakte Widget-Labels korrigiert ("Anti-Fling (Physics Shield)", "Anti-Fling (V60 Detailed)",
-    "Vault / Auto-Climb (niedrige Waende)") + automatischer Self-Check Env.ValidateFeatureDeps() beim Bootstrap.
-  - Env.ApplyProfileTemplate meldet fehlende Labels transparent per Warn-Toast.
-  - Env.GetFeatureDescription() liefert automatische Fallback-Beschreibungen aus Env.ImplementedFeatures.
-  - Startup.LoaderStages nutzt wieder strict-sicheres SoundId: string? (Defaults = nil).
-  - Startup.ForceDefaultSettings = false ergaenzt, um settings.json bei Bedarf zu uebersteuern.
-
-• V68 Features
-  - Gmail-Style Toast-Aktions-Buttons (opts.Actions mit bis zu 3 klickbaren Buttons direkt im Toast).
-  - Keybind-Konflikt-Vorschlag (Env.ProposeFreeKey) & Feature-Usage-Tracking (Env.TrackUsage schlaegt nach
-    10 Aktivierungen ohne Keybind automatisch eine freie Taste per Action-Toast vor).
-  - Session-Recovery Helper (Env.TryRecoverSession) mit Verwerfen-Aktion im Toast.
-  - Neue Test-Buttons ("FeatureDeps pruefen" & "Action-Toast testen") im Settings-Bereich.
-
-Historie — Änderungen in GamePro 67.0.0 für PC
+Änderungen in GamePro 67.0.0 für PC
 
 • Feature-Dependency-System (Env.FeatureDeps)
   - Loest Konflikte beim Aktivieren automatisch auf (z.B. KillAura vs. Anti-Fling, SpeedMultiplier vs. FastRun,
