@@ -1,6 +1,6 @@
 --!strict
--- GamePro 65.0.0 | PC | Luau | Ein-Datei-Version für eigene bzw. autorisierte Roblox-Projekte
--- V65 Upgrade: Neue F2-Funktionsliste (sortiert, Suche, Filter, einklappbare Kategorien, Rechtsklick-Keybind), Cinematic Multi-Stage Loader (Ring, Typewriter, Shimmer, Partikel, Skip, Fade-Out), Single-Source ToastMaxStack & bereinigte Kategorie-ToastSounds.
+-- GamePro 66.0.0 | PC | Luau | Ein-Datei-Version für eigene bzw. autorisierte Roblox-Projekte
+-- V66 Upgrade: Toast-Hover-Pause + getToastMaxStack()-Clamp, F2-Liste V66 (Fuzzy-Suche, Sortierung, Kartengroesse, Multi-Select Bulk-Toggle, Tooltips), Cinematic Loader V66 (ESC-Skip, Stage-Counter, Themes, Logo, Sound-Queue, Fehler-Stage) & --!strict Typisierung.
 -- Als LocalScript auf dem Client einsetzen, z. B. unter StarterPlayerScripts.
 -- F2 öffnet die Funktionsliste, Strg+L die Tastaturliste und Strg+K die Suche.
 -- Rechte Strg- oder Umschalttaste öffnet das Menü. Ende setzt zurück, Entf beendet die Sitzung.
@@ -42,7 +42,7 @@ type HudRegistry = { [GuiObject]: boolean }
 -- ============================================================================
 
 local Version = {
-	Major = 65,
+	Major = 66,
 	Minor = 0,
 	Patch = 0,
 	Name = "GamePro",
@@ -73,14 +73,16 @@ local Startup = {
 		Warning = "", -- optional: rbxassetid://<ID> (Warn, Combat, Movement)
 		Critical = "", -- optional: rbxassetid://<ID> (Error, Detection)
 	},
-	LoaderStages = {
-		{ Text = "Initialisiere Umgebung...", Duration = 0.55 },
-		{ Text = "Lade Konfiguration...", Duration = 0.45 },
-		{ Text = "Pruefe Integritaet...", Duration = 0.45 },
-		{ Text = "Registriere Features...", Duration = 0.55 },
-		{ Text = "Verbinde Services...", Duration = 0.40 },
-		{ Text = "Bereit.", Duration = 0.25 },
-	},
+	LoaderLogo = "GP",
+	LoaderTheme = "Dark", -- "Dark" | "Light" | "HighContrast"
+	LoaderStages = ({
+		{ Text = "Initialisiere Umgebung...", Duration = 0.55, SoundId = "" },
+		{ Text = "Lade Konfiguration...", Duration = 0.45, SoundId = "" },
+		{ Text = "Pruefe Integritaet...", Duration = 0.45, SoundId = "" },
+		{ Text = "Registriere Features...", Duration = 0.55, SoundId = "" },
+		{ Text = "Verbinde Services...", Duration = 0.40, SoundId = "" },
+		{ Text = "Bereit.", Duration = 0.25, SoundId = "" },
+	}) :: { { Text: string, Duration: number, SoundId: string? } },
 }
 
 if not game:IsLoaded() then
@@ -6432,21 +6434,40 @@ __BUNDLE_MODULES["ui/setup"] = function(GP: GameProContext)
 			end
 		end))
 
-		-- V65 Cinematic Multi-Stage Loader (Gradient, Ring-Spinner, Logo-Reveal + Pulse, Typewriter, Progress+Shimmer, Partikel, Skip, Fade-Out)
+		-- V66 Cinematic Multi-Stage Loader (Themes, Logo, ESC-Skip, Stage-Counter, Sound-Queue, Fehler-Stage, Ring, Typewriter, Shimmer, Partikel, Fade-Out)
 		if Startup.ShowLoader then
+			local lTheme = Startup.LoaderTheme or "Dark"
+			local bgPrimary = Startup.Background
+			local bgMid = Color3.fromRGB(16, 22, 38)
+			local txtColor = Color3.fromRGB(215, 224, 242)
+			local subColor = Color3.fromRGB(165, 175, 198)
+			local accentCol = Startup.Accent
+			if lTheme == "Light" then
+				bgPrimary = Color3.fromRGB(232, 236, 245)
+				bgMid = Color3.fromRGB(210, 218, 235)
+				txtColor = Color3.fromRGB(25, 30, 44)
+				subColor = Color3.fromRGB(70, 78, 98)
+			elseif lTheme == "HighContrast" then
+				bgPrimary = Color3.fromRGB(0, 0, 0)
+				bgMid = Color3.fromRGB(18, 18, 0)
+				txtColor = Color3.fromRGB(255, 255, 255)
+				subColor = Color3.fromRGB(255, 230, 0)
+				accentCol = Color3.fromRGB(255, 230, 0)
+			end
+
 			local root = Instance.new("Frame")
 			root.Name = "GameProLoader"
 			root.Size = UDim2.fromScale(1, 1)
-			root.BackgroundColor3 = Startup.Background
+			root.BackgroundColor3 = bgPrimary
 			root.BorderSizePixel = 0
 			root.ZIndex = 200
 			root.Parent = UI.gui
 
 			local grad = Instance.new("UIGradient")
 			grad.Color = ColorSequence.new({
-				ColorSequenceKeypoint.new(0, Startup.Background),
-				ColorSequenceKeypoint.new(0.5, Color3.fromRGB(16, 22, 38)),
-				ColorSequenceKeypoint.new(1, Startup.Background),
+				ColorSequenceKeypoint.new(0, bgPrimary),
+				ColorSequenceKeypoint.new(0.5, bgMid),
+				ColorSequenceKeypoint.new(1, bgPrimary),
 			})
 			grad.Rotation = 45
 			grad.Parent = root
@@ -6463,7 +6484,7 @@ __BUNDLE_MODULES["ui/setup"] = function(GP: GameProContext)
 					local sz = (i % 3 == 0) and 5 or 3
 					p.Size = UDim2.fromOffset(sz, sz)
 					p.Position = UDim2.fromScale((i * 0.071) % 0.96 + 0.02, 0.72 + ((i * 0.09) % 0.25))
-					p.BackgroundColor3 = Startup.Accent
+					p.BackgroundColor3 = accentCol
 					p.BackgroundTransparency = 0.55
 					p.BorderSizePixel = 0
 					p.ZIndex = 201
@@ -6486,7 +6507,7 @@ __BUNDLE_MODULES["ui/setup"] = function(GP: GameProContext)
 			ring.BackgroundTransparency = 1
 			ring.ZIndex = 202
 			corner(ring, 999)
-			local ringStroke = stroke(ring, Startup.Accent, 3.5)
+			local ringStroke = stroke(ring, accentCol, 3.5)
 			ringStroke.Transparency = 0.25
 			local ringGrad = Instance.new("UIGradient", ringStroke)
 			ringGrad.Transparency = NumberSequence.new({
@@ -6495,42 +6516,52 @@ __BUNDLE_MODULES["ui/setup"] = function(GP: GameProContext)
 				NumberSequenceKeypoint.new(1, 0),
 			})
 
-			-- Logo-Text (Reveal + Pulse)
+			-- Logo-Text (konfigurierbar via Startup.LoaderLogo)
 			local logo = Instance.new("TextLabel", logoBox)
 			logo.Size = UDim2.fromScale(1, 1)
 			logo.BackgroundTransparency = 1
-			logo.Text = "GP"
+			logo.Text = tostring(Startup.LoaderLogo or "GP")
 			logo.Font = Enum.Font.GothamBlack
 			logo.TextSize = 48
-			logo.TextColor3 = Startup.Accent
+			logo.TextColor3 = accentCol
 			logo.TextTransparency = Startup.ReducedMotion and 0 or 1
 			logo.ZIndex = 203
 
 			local subLbl = Instance.new("TextLabel", root)
-			subLbl.Size = UDim2.new(0, 420, 0, 20)
-			subLbl.Position = UDim2.new(0.5, -210, 0.5, 44)
+			subLbl.Size = UDim2.new(0, 440, 0, 20)
+			subLbl.Position = UDim2.new(0.5, -220, 0.5, 44)
 			subLbl.BackgroundTransparency = 1
 			subLbl.Text = Startup.Title .. "  ·  " .. Startup.Subtitle
 			subLbl.Font = Enum.Font.GothamBold
 			subLbl.TextSize = 11
-			subLbl.TextColor3 = Color3.fromRGB(165, 175, 198)
+			subLbl.TextColor3 = subColor
 			subLbl.ZIndex = 203
 
-			-- Stage-Text (Typewriter)
+			-- Stage-Text (Typewriter) + Stage-Counter
 			local stageLabel = Instance.new("TextLabel", root)
-			stageLabel.Size = UDim2.new(0, 420, 0, 24)
-			stageLabel.Position = UDim2.new(0.5, -210, 0.5, 74)
+			stageLabel.Size = UDim2.new(0, 440, 0, 24)
+			stageLabel.Position = UDim2.new(0.5, -220, 0.5, 72)
 			stageLabel.BackgroundTransparency = 1
 			stageLabel.Text = "Initialisiere..."
 			stageLabel.Font = Enum.Font.Code
 			stageLabel.TextSize = 13
-			stageLabel.TextColor3 = Color3.fromRGB(215, 224, 242)
+			stageLabel.TextColor3 = txtColor
 			stageLabel.ZIndex = 203
+
+			local counterLabel = Instance.new("TextLabel", root)
+			counterLabel.Size = UDim2.new(0, 400, 0, 16)
+			counterLabel.Position = UDim2.new(0.5, -200, 0.5, 118)
+			counterLabel.BackgroundTransparency = 1
+			counterLabel.Text = "0/0 Stages  ·  ESC zum Ueberspringen"
+			counterLabel.Font = Enum.Font.Gotham
+			counterLabel.TextSize = 10
+			counterLabel.TextColor3 = subColor
+			counterLabel.ZIndex = 203
 
 			-- Progress-Bar + Shimmer
 			local progressBg = Instance.new("Frame", root)
 			progressBg.Size = UDim2.new(0, 400, 0, 5)
-			progressBg.Position = UDim2.new(0.5, -200, 0.5, 108)
+			progressBg.Position = UDim2.new(0.5, -200, 0.5, 106)
 			progressBg.BackgroundColor3 = Color3.fromRGB(28, 32, 48)
 			progressBg.BorderSizePixel = 0
 			progressBg.ClipsDescendants = true
@@ -6539,7 +6570,7 @@ __BUNDLE_MODULES["ui/setup"] = function(GP: GameProContext)
 
 			local progressFill = Instance.new("Frame", progressBg)
 			progressFill.Size = UDim2.new(0.05, 0, 1, 0)
-			progressFill.BackgroundColor3 = Startup.Accent
+			progressFill.BackgroundColor3 = accentCol
 			progressFill.BorderSizePixel = 0
 			progressFill.ClipsDescendants = true
 			progressFill.ZIndex = 203
@@ -6555,26 +6586,31 @@ __BUNDLE_MODULES["ui/setup"] = function(GP: GameProContext)
 
 			-- Skip-Button
 			local skip = Instance.new("TextButton", root)
-			skip.Size = UDim2.new(0, 88, 0, 28)
-			skip.Position = UDim2.new(1, -108, 1, -46)
+			skip.Size = UDim2.new(0, 104, 0, 28)
+			skip.Position = UDim2.new(1, -124, 1, -46)
 			skip.BackgroundColor3 = Color3.fromRGB(30, 34, 50)
 			skip.BorderSizePixel = 0
-			skip.Text = "Skip"
+			skip.Text = "Skip [ESC]"
 			skip.Font = Enum.Font.GothamBold
 			skip.TextSize = 11
 			skip.TextColor3 = Color3.fromRGB(210, 220, 238)
 			skip.ZIndex = 205
 			corner(skip, 6)
-			stroke(skip, Startup.Accent, 1).Transparency = 0.5
+			stroke(skip, accentCol, 1).Transparency = 0.5
 
 			local skipped = false
 			local finished = false
 			local ringConn: RBXScriptConnection? = nil
+			local escConn: RBXScriptConnection? = nil
 
 			local function closeLoaderImmediate()
 				if ringConn then
 					ringConn:Disconnect()
 					ringConn = nil
+				end
+				if escConn then
+					escConn:Disconnect()
+					escConn = nil
 				end
 				if root and root.Parent then
 					root:Destroy()
@@ -6586,18 +6622,34 @@ __BUNDLE_MODULES["ui/setup"] = function(GP: GameProContext)
 				closeLoaderImmediate()
 			end)
 
-			-- Optionaler Sound beim Reveal
-			if type(Startup.SoundId) == "string" and Startup.SoundId ~= "" then
+			-- V66: Loader-Skip via ESC
+			escConn = Svc.UIS.InputBegan:Connect(function(inp, gp)
+				if not gp and inp.KeyCode == Enum.KeyCode.Escape and root and root.Parent then
+					skipped = true
+					closeLoaderImmediate()
+				end
+			end)
+			TrackConn(escConn, root)
+
+			local function playLoaderSound(soundId: string?)
+				if type(soundId) ~= "string" or soundId == "" or not root.Parent then
+					return
+				end
 				pcall(function()
 					local s = Instance.new("Sound", root)
-					s.SoundId = Startup.SoundId
+					s.SoundId = soundId
 					s.Volume = 0.25
 					s:Play()
+					s.Ended:Connect(function()
+						if s and s.Parent then
+							s:Destroy()
+						end
+					end)
 				end)
 			end
+			playLoaderSound(Startup.SoundId)
 
 			if not Startup.ReducedMotion then
-				-- Ring-Rotation + Partikel-Bewegung
 				ringConn = Svc.Run.RenderStepped:Connect(function(dt)
 					if not root.Parent then
 						if ringConn then
@@ -6619,7 +6671,6 @@ __BUNDLE_MODULES["ui/setup"] = function(GP: GameProContext)
 				end)
 				TrackConn(ringConn, root)
 
-				-- Logo-Reveal + Pulse
 				logoBox.Size = UDim2.fromOffset(100, 100)
 				logoBox.Position = UDim2.new(0.5, -50, 0.5, -165)
 				Svc.Tween:Create(logoBox, TweenInfo.new(0.65, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
@@ -6647,7 +6698,6 @@ __BUNDLE_MODULES["ui/setup"] = function(GP: GameProContext)
 					end
 				end)
 
-				-- Shimmer-Animation
 				task.spawn(function()
 					while shimmer.Parent and not skipped and not finished do
 						shimmer.Position = UDim2.new(-0.4, 0, 0, 0)
@@ -6659,13 +6709,12 @@ __BUNDLE_MODULES["ui/setup"] = function(GP: GameProContext)
 				end)
 			end
 
-			local stages = (type(Startup.LoaderStages) == "table" and #Startup.LoaderStages > 0) and Startup.LoaderStages
-				or {
-					{ Text = "Initialisiere Umgebung...", Duration = 0.5 },
-					{ Text = "Lade Konfiguration...", Duration = 0.4 },
-					{ Text = "Registriere Features...", Duration = 0.5 },
-					{ Text = "Bereit.", Duration = 0.25 },
-				}
+			-- V66 Empty-Stages-Guard (verhindert Division durch 0)
+			local rawStages = Startup.LoaderStages
+			local stages: { { Text: string, Duration: number, SoundId: string? } } = (type(rawStages) == "table" and #rawStages > 0)
+					and rawStages
+				or { { Text = "Lade...", Duration = 0.5, SoundId = "" } }
+			local totalStages = math.max(#stages, 1)
 
 			local function typeText(text: string, duration: number)
 				if Startup.ReducedMotion or skipped or not stageLabel.Parent then
@@ -6695,9 +6744,11 @@ __BUNDLE_MODULES["ui/setup"] = function(GP: GameProContext)
 				if skipped or not root.Parent then
 					return
 				end
-				stageIdx = math.min(stageIdx + 1, #stages)
-				local targetProgress = stageIdx / (#stages + 1)
+				stageIdx = math.min(stageIdx + 1, totalStages)
+				local targetProgress = stageIdx / (totalStages + 1)
 				stageLabel.Text = tostring(text or stages[stageIdx].Text)
+				counterLabel.Text = string.format("%d/%d Stages  ·  ESC zum Ueberspringen", stageIdx, totalStages)
+				playLoaderSound(stages[stageIdx].SoundId)
 				if Startup.ReducedMotion then
 					progressFill.Size = UDim2.fromScale(targetProgress, 1)
 				else
@@ -6706,6 +6757,20 @@ __BUNDLE_MODULES["ui/setup"] = function(GP: GameProContext)
 					}):Play()
 				end
 				task.wait()
+			end
+
+			-- V66: Fehler-Stage (rote Hervorhebung bei Ladefehler)
+			Env.LoaderError = function(errMsg: string?)
+				if not root.Parent then
+					return
+				end
+				local errCol = Color3.fromRGB(240, 65, 65)
+				ringStroke.Color = errCol
+				logo.TextColor3 = errCol
+				progressFill.BackgroundColor3 = errCol
+				stageLabel.TextColor3 = errCol
+				stageLabel.Text = "Fehler: " .. tostring(errMsg or "Initialisierung fehlgeschlagen")
+				skip.Text = "Close [ESC]"
 			end
 
 			Env.LoaderFinish = function()
@@ -6718,17 +6783,18 @@ __BUNDLE_MODULES["ui/setup"] = function(GP: GameProContext)
 					return
 				end
 				task.spawn(function()
-					-- Restliche konfigurierte Stages mit Typewriter + Progress abspielen
-					for i = math.max(stageIdx + 1, 1), #stages do
+					for i = math.max(stageIdx + 1, 1), totalStages do
 						if skipped or not root.Parent then
 							break
 						end
 						local st = stages[i]
 						local d = tonumber(st.Duration) or 0.35
+						counterLabel.Text = string.format("%d/%d Stages  ·  ESC zum Ueberspringen", i, totalStages)
+						playLoaderSound(st.SoundId)
 						typeText(tostring(st.Text or "..."), d * 0.65)
 						if not skipped and progressFill.Parent then
 							Svc.Tween:Create(progressFill, TweenInfo.new(d * 0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-								Size = UDim2.fromScale(i / #stages, 1),
+								Size = UDim2.fromScale(i / totalStages, 1),
 							}):Play()
 						end
 						task.wait(d * 0.3)
@@ -6741,7 +6807,6 @@ __BUNDLE_MODULES["ui/setup"] = function(GP: GameProContext)
 						closeLoaderImmediate()
 						return
 					end
-					-- 350ms Fade-Out
 					local fadeInfo = TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
 					Svc.Tween:Create(root, fadeInfo, { BackgroundTransparency = 1 }):Play()
 					for _, child in ipairs(root:GetDescendants()) do
@@ -6760,13 +6825,13 @@ __BUNDLE_MODULES["ui/setup"] = function(GP: GameProContext)
 
 			task.delay(15, function()
 				if not finished and root.Parent then
-					stageLabel.Text = "Start dauert lange – Skip zum Schliessen."
-					skip.Text = "Close"
+					Env.LoaderError("Start dauert lange – ESC oder Close druecken.")
 				end
 			end)
 			Env.LoaderStep(stages[1].Text)
 		else
 			Env.LoaderStep = function() end
+			Env.LoaderError = function() end
 			Env.LoaderFinish = function() end
 		end
 
@@ -8493,7 +8558,14 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 				table.remove(list, i)
 			end
 		end
-		local maxStack = math.clamp(math.floor(tonumber(State.ToastMaxStack) or 4), 1, 8)
+		local function getToastMaxStack(): number
+			local v = tonumber(State.ToastMaxStack)
+			if not v then
+				return 4
+			end
+			return math.clamp(math.floor(v), 1, 8)
+		end
+		local maxStack = getToastMaxStack()
 		while #list >= maxStack do
 			local oldest = table.remove(list, 1)
 			local c = (type(oldest) == "table" and oldest.Card) or oldest
@@ -8583,7 +8655,9 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 		progFill.BackgroundColor3 = accentCol
 		progFill.BorderSizePixel = 0
 		corner(progFill, 2)
-		nTween(progFill, dur, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, { Size = UDim2.fromScale(0, 1) })
+		local remainingDur = dur
+		local isHovered = false
+		local progTween = nTween(progFill, remainingDur, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, { Size = UDim2.fromScale(0, 1) })
 
 		local entry = { Card = card, Info = info, Created = os.clock(), TitleLabel = titleLabel, Dismissed = false }
 		table.insert(list, entry)
@@ -8704,8 +8778,36 @@ __BUNDLE_MODULES["ui/widgets"] = function(GP: GameProContext)
 			pcall(Env.RefreshV62ToastHistory)
 		end
 
-		task.delay(dur, function()
-			dismissToast(entry)
+		-- V66: Toast-Hover -> Pause (bleibt stehen bis Maus weg)
+		card.MouseEnter:Connect(function()
+			isHovered = true
+			if progTween then
+				pcall(function()
+					progTween:Cancel()
+				end)
+				progTween = nil
+			end
+		end)
+		card.MouseLeave:Connect(function()
+			isHovered = false
+			if not entry.Dismissed and progFill and progFill.Parent and remainingDur > 0.05 then
+				progTween = nTween(progFill, remainingDur, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, { Size = UDim2.fromScale(0, 1) })
+			end
+		end)
+		task.spawn(function()
+			local lastTick = os.clock()
+			while remainingDur > 0 and not entry.Dismissed and card and card.Parent do
+				task.wait(0.05)
+				local nowT = os.clock()
+				local dtT = nowT - lastTick
+				lastTick = nowT
+				if not isHovered then
+					remainingDur -= dtT
+				end
+			end
+			if not entry.Dismissed and card and card.Parent then
+				dismissToast(entry)
+			end
 		end)
 
 		return entry
@@ -44109,16 +44211,25 @@ if not started then
 end
 
 -- ============================================================================
--- V65 F2 Funktionsliste (Sortiert, Suche, Filter, Einklappbar, Rechtsklick-Keybind)
+-- V66 F2 Funktionsliste (Fuzzy-Suche, Sortierung, Groesse, Multi-Select, Tooltips, Rechtsklick-Keybind)
 -- ============================================================================
 do
 	local FeatureListState = {
 		Open = false,
 		Search = "",
 		Filter = "All", -- "All" | "On" | "Off" | "Fav"
+		SortBy = "Name", -- "Name" | "Status" | "Recent"
+		SizeMode = "Normal", -- "Kompakt" | "Normal" | "Gross"
 		Cards = {} :: { [string]: any },
 		Collapsed = {} :: { [string]: boolean },
+		Selected = {} :: { [string]: boolean },
 		Root = nil :: ScreenGui?,
+	}
+
+	local CARD_SIZES: { [string]: Vector2 } = {
+		Kompakt = Vector2.new(190, 38),
+		Normal = Vector2.new(240, 46),
+		Gross = Vector2.new(290, 54),
 	}
 
 	local CATEGORY_ICONS: { [string]: string } = {
@@ -44144,6 +44255,28 @@ do
 		["Miscellaneous"] = "◦",
 	}
 
+	-- V66 Fuzzy-Match (Subsequence + Substring, z.B. "fli" -> "Fly" / "Flight Mode")
+	local function fuzzyMatch(text: string, query: string): boolean
+		if query == "" then
+			return true
+		end
+		local t = string.lower(text)
+		local q = string.lower(query)
+		if string.find(t, q, 1, true) then
+			return true
+		end
+		local ti = 1
+		for qi = 1, #q do
+			local ch = string.sub(q, qi, qi)
+			local found = string.find(t, ch, ti, true)
+			if not found then
+				return false
+			end
+			ti = found + 1
+		end
+		return true
+	end
+
 	local function resolveWidgetCategory(w: any): string
 		if type(w.Category) == "string" and w.Category ~= "" then
 			return w.Category
@@ -44158,6 +44291,15 @@ do
 		return "Tools"
 	end
 
+	local function getRecentRank(cfgKey: string): number
+		for idx, item in ipairs(Env.Recent or {}) do
+			if (type(item) == "table" and item.Key == cfgKey) or item == cfgKey then
+				return idx
+			end
+		end
+		return 9999
+	end
+
 	local function buildFeatureIndex()
 		local byCategory: { [string]: { any } } = {}
 		local function addWidget(w: any, kind: string)
@@ -44169,6 +44311,11 @@ do
 				byCategory[cat] = {}
 			end
 			local cfgKey = tostring(w.ConfigKey or w.Label)
+			local on = false
+			if kind == "toggle" and w.Get then
+				local ok, v = pcall(w.Get)
+				on = ok and v == true
+			end
 			table.insert(byCategory[cat], {
 				Widget = w,
 				Kind = kind,
@@ -44177,6 +44324,8 @@ do
 				Category = cat,
 				Risky = w.Risky == true,
 				Fav = Env.Favorites and Env.Favorites[cfgKey] == true,
+				IsOn = on,
+				RecentRank = getRecentRank(cfgKey),
 			})
 		end
 		for _, w in pairs(Env.AllTogglesMap) do
@@ -44185,18 +44334,31 @@ do
 		for _, w in pairs(Env.AllDropdownsMap) do
 			addWidget(w, "dropdown")
 		end
+		local sortMode = FeatureListState.SortBy
 		for _, list in pairs(byCategory) do
 			table.sort(list, function(a, b)
+				if sortMode == "Status" then
+					if a.IsOn ~= b.IsOn then
+						return a.IsOn
+					end
+				elseif sortMode == "Recent" then
+					if a.RecentRank ~= b.RecentRank then
+						return a.RecentRank < b.RecentRank
+					end
+				end
 				return string.lower(a.Label) < string.lower(b.Label)
 			end)
 		end
 		return byCategory
 	end
 
+	local updateBulkBar: (() -> ())? = nil
+
 	local function makeFeatureCard(entry: any, parent: Instance)
+		local sz = CARD_SIZES[FeatureListState.SizeMode] or CARD_SIZES.Normal
 		local card = Instance.new("Frame")
 		card.Name = "Feature_" .. entry.ConfigKey
-		card.Size = UDim2.new(0, 240, 0, 46)
+		card.Size = UDim2.fromOffset(sz.X, sz.Y)
 		card.BackgroundColor3 = Colors.ElementBg
 		card.BorderSizePixel = 0
 		card.Active = true
@@ -44214,20 +44376,20 @@ do
 		corner(dot, 99)
 
 		local label = Instance.new("TextLabel", card)
-		label.Size = UDim2.new(1, -54, 0, 20)
+		label.Size = UDim2.new(1, -46, 0, 18)
 		label.Position = UDim2.new(0, 30, 0, 4)
 		label.BackgroundTransparency = 1
 		label.Text = entry.Label
 		label.Font = Enum.Font.GothamMedium
-		label.TextSize = 12
+		label.TextSize = (FeatureListState.SizeMode == "Kompakt") and 11 or 12
 		label.TextColor3 = Colors.TextMain
 		label.TextXAlignment = Enum.TextXAlignment.Left
 		label.TextTruncate = Enum.TextTruncate.AtEnd
 
 		local status = Instance.new("TextLabel", card)
 		status.Name = "Status"
-		status.Size = UDim2.new(1, -54, 0, 15)
-		status.Position = UDim2.new(0, 30, 0, 24)
+		status.Size = UDim2.new(1, -46, 0, 14)
+		status.Position = UDim2.new(0, 30, 0, math.max(19, sz.Y - 20))
 		status.BackgroundTransparency = 1
 		status.Text = "AUS"
 		status.Font = Enum.Font.Gotham
@@ -44237,15 +44399,17 @@ do
 		status.TextTruncate = Enum.TextTruncate.AtEnd
 
 		local function refresh()
+			local selected = FeatureListState.Selected[entry.ConfigKey] == true
 			if entry.Kind == "toggle" and entry.Widget.Get then
 				local ok, v = pcall(entry.Widget.Get)
 				local on = ok and v == true
 				dot.BackgroundColor3 = on and Colors.Success or Colors.TextMuted
 				local bindTxt = (entry.Widget.Key and (" · [" .. Runtime.BindingLabel(entry.Widget.Key, entry.Widget.Modifier, true) .. "]")) or ""
-				status.Text = (on and "AN" or "AUS") .. bindTxt
-				status.TextColor3 = on and Colors.Success or Colors.TextMuted
-				cardStroke.Transparency = on and 0.15 or 0.55
-				card.BackgroundColor3 = on and Color3.fromRGB(28, 38, 46) or Colors.ElementBg
+				status.Text = (selected and "[✓] " or "") .. (on and "AN" or "AUS") .. bindTxt
+				status.TextColor3 = selected and Colors.Accent or (on and Colors.Success or Colors.TextMuted)
+				cardStroke.Color = selected and Colors.Accent or (entry.Risky and Colors.Warning or Colors.Stroke)
+				cardStroke.Transparency = (selected or on) and 0.15 or 0.55
+				card.BackgroundColor3 = selected and Color3.fromRGB(36, 32, 52) or (on and Color3.fromRGB(28, 38, 46) or Colors.ElementBg)
 			elseif entry.Kind == "dropdown" and entry.Widget.Get then
 				local ok, v = pcall(entry.Widget.Get)
 				dot.BackgroundColor3 = Colors.Accent
@@ -44254,8 +44418,38 @@ do
 			end
 		end
 
+		-- V66 Tooltips mit Kurzbeschreibung pro Feature
+		card.MouseEnter:Connect(function()
+			if UI.tooltip and UI.tooltip.Parent then
+				local desc = string.format(
+					"%s [%s]%s  ·  Klick: Toggle | Shift+Klick: Auswahl | Rechtsklick: Keybind",
+					entry.Label,
+					entry.Category,
+					entry.Risky and " (Risky)" or ""
+				)
+				UI.tooltip.Text = desc
+				local pos = card.AbsolutePosition
+				UI.tooltip.Position = UDim2.fromOffset(pos.X, math.max(8, pos.Y - 30))
+				UI.tooltip.Visible = true
+			end
+		end)
+		card.MouseLeave:Connect(function()
+			if UI.tooltip then
+				UI.tooltip.Visible = false
+			end
+		end)
+
 		card.InputBegan:Connect(function(input)
 			if input.UserInputType == Enum.UserInputType.MouseButton1 then
+				local shiftHeld = Svc.UIS:IsKeyDown(Enum.KeyCode.LeftShift) or Svc.UIS:IsKeyDown(Enum.KeyCode.RightShift)
+				if shiftHeld and entry.Kind == "toggle" then
+					FeatureListState.Selected[entry.ConfigKey] = not FeatureListState.Selected[entry.ConfigKey] or nil
+					refresh()
+					if updateBulkBar then
+						updateBulkBar()
+					end
+					return
+				end
 				if entry.Kind == "toggle" and entry.Widget.Set and entry.Widget.Get then
 					Env.ApplyWidgetChange(entry.Widget, not entry.Widget.Get(), {
 						RecordUndo = true,
@@ -44270,7 +44464,6 @@ do
 					refresh()
 				end
 			elseif input.UserInputType == Enum.UserInputType.MouseButton2 and entry.Kind == "toggle" then
-				-- V65: Rechtsklick -> Keybind direkt setzen
 				Runtime.ResetPendingBindings()
 				Env.BindingToggleObj = entry.Widget
 				status.Text = "Taste druecken..."
@@ -44292,7 +44485,7 @@ do
 		if not root or not root.Parent then
 			return
 		end
-		local q = string.lower(FeatureListState.Search or "")
+		local q = FeatureListState.Search or ""
 		local filter = FeatureListState.Filter
 		for _, entry in pairs(FeatureListState.Cards) do
 			if entry.Refresh then
@@ -44300,7 +44493,7 @@ do
 			end
 			local card = entry.Card
 			if card and card.Parent then
-				local matches = q == "" or string.find(string.lower(entry.Label), q, 1, true) ~= nil
+				local matches = fuzzyMatch(entry.Label, q) or fuzzyMatch(entry.Category, q)
 				local on = false
 				if entry.Kind == "toggle" and entry.Widget.Get then
 					local ok, v = pcall(entry.Widget.Get)
@@ -44317,11 +44510,20 @@ do
 
 	function Env.CloseFeatureList()
 		FeatureListState.Open = false
+		if UI.tooltip then
+			UI.tooltip.Visible = false
+		end
 		if FeatureListState.Root and FeatureListState.Root.Parent then
 			FeatureListState.Root:Destroy()
 		end
 		FeatureListState.Root = nil
 		table.clear(FeatureListState.Cards)
+		table.clear(FeatureListState.Selected)
+	end
+
+	local function reopenFeatureList()
+		Env.CloseFeatureList()
+		Env.ToggleFeatureList()
 	end
 
 	function Env.ToggleFeatureList()
@@ -44329,13 +44531,16 @@ do
 			return
 		end
 		if FeatureListState.Open then
+			if UI.tooltip then
+				UI.tooltip.Visible = false
+			end
 			local root = FeatureListState.Root
 			FeatureListState.Open = false
 			if root and root.Parent then
 				local panel = root:FindFirstChild("Panel")
 				if panel and panel:IsA("Frame") and (Env.UIMotionFactor or 1) > 0 then
 					local t = Svc.Tween:Create(panel, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
-						Position = UDim2.new(0.5, -400, 0.5, -280),
+						Position = UDim2.new(0.5, -410, 0.5, -280),
 						BackgroundTransparency = 1,
 					})
 					t:Play()
@@ -44350,6 +44555,7 @@ do
 			end
 			FeatureListState.Root = nil
 			table.clear(FeatureListState.Cards)
+			table.clear(FeatureListState.Selected)
 			return
 		end
 
@@ -44378,8 +44584,8 @@ do
 
 		local panel = Instance.new("Frame", root)
 		panel.Name = "Panel"
-		panel.Size = UDim2.fromOffset(800, 600)
-		panel.Position = UDim2.new(0.5, -400, 0.5, -300)
+		panel.Size = UDim2.fromOffset(820, 610)
+		panel.Position = UDim2.new(0.5, -410, 0.5, -305)
 		panel.BackgroundColor3 = Colors.WindowBg
 		panel.BorderSizePixel = 0
 		panel.Active = true
@@ -44392,21 +44598,21 @@ do
 		header.BackgroundTransparency = 1
 
 		local title = Instance.new("TextLabel", header)
-		title.Size = UDim2.new(0.5, 0, 0, 32)
+		title.Size = UDim2.new(0.55, 0, 0, 32)
 		title.Position = UDim2.new(0, 20, 0, 12)
 		title.BackgroundTransparency = 1
-		title.Text = "FUNKTIONEN  ·  F2  (Rechtsklick = Keybind)"
+		title.Text = "FUNKTIONEN · F2 (Shift+Klick: Auswahl | Rechtsklick: Keybind)"
 		title.Font = Enum.Font.GothamBold
-		title.TextSize = 15
+		title.TextSize = 13
 		title.TextColor3 = Colors.TextMain
 		title.TextXAlignment = Enum.TextXAlignment.Left
 
 		local search = Instance.new("TextBox", header)
-		search.Size = UDim2.fromOffset(240, 32)
-		search.Position = UDim2.new(1, -260, 0, 12)
+		search.Size = UDim2.fromOffset(230, 32)
+		search.Position = UDim2.new(1, -250, 0, 12)
 		search.BackgroundColor3 = Colors.ElementBg
 		search.BorderSizePixel = 0
-		search.PlaceholderText = "Suchen..."
+		search.PlaceholderText = "Fuzzy-Suche (z.B. fli)..."
 		search.PlaceholderColor3 = Colors.TextMuted
 		search.Text = FeatureListState.Search or ""
 		search.Font = Enum.Font.Gotham
@@ -44422,15 +44628,15 @@ do
 		end)
 
 		local filterBar = Instance.new("Frame", panel)
-		filterBar.Size = UDim2.new(1, -40, 0, 32)
-		filterBar.Position = UDim2.new(0, 20, 0, 58)
+		filterBar.Size = UDim2.new(1, -40, 0, 30)
+		filterBar.Position = UDim2.new(0, 20, 0, 56)
 		filterBar.BackgroundTransparency = 1
 		local filters = { "All", "On", "Off", "Fav" }
-		local filterLabels = { All = "Alle", On = "An", Off = "Aus", Fav = "★ Favoriten" }
+		local filterLabels = { All = "Alle", On = "An", Off = "Aus", Fav = "★ Fav" }
 		for i, f in ipairs(filters) do
 			local btn = Instance.new("TextButton", filterBar)
-			btn.Size = UDim2.fromOffset(92, 28)
-			btn.Position = UDim2.fromOffset((i - 1) * 98, 0)
+			btn.Size = UDim2.fromOffset(74, 26)
+			btn.Position = UDim2.fromOffset((i - 1) * 80, 0)
 			btn.BackgroundColor3 = (FeatureListState.Filter == f) and Colors.ActiveTabBg or Colors.ElementBg
 			btn.BorderSizePixel = 0
 			btn.Text = filterLabels[f]
@@ -44441,19 +44647,146 @@ do
 			btn.MouseButton1Click:Connect(function()
 				FeatureListState.Filter = f
 				for _, b in ipairs(filterBar:GetChildren()) do
-					if b:IsA("TextButton") then
+					if b:IsA("TextButton") and b.Name == "FilterBtn" then
 						b.BackgroundColor3 = Colors.ElementBg
 					end
 				end
 				btn.BackgroundColor3 = Colors.ActiveTabBg
 				refreshFeatureList()
 			end)
+			btn.Name = "FilterBtn"
+		end
+
+		-- V66 Sortier-Button (Name / Status / Recent)
+		local sortOrder = { "Name", "Status", "Recent" }
+		local sortBtn = Instance.new("TextButton", filterBar)
+		sortBtn.Size = UDim2.fromOffset(122, 26)
+		sortBtn.Position = UDim2.new(1, -252, 0, 0)
+		sortBtn.BackgroundColor3 = Colors.ElementBg
+		sortBtn.BorderSizePixel = 0
+		sortBtn.Text = "Sort: " .. FeatureListState.SortBy
+		sortBtn.Font = Enum.Font.GothamMedium
+		sortBtn.TextSize = 11
+		sortBtn.TextColor3 = Colors.Accent
+		corner(sortBtn, 5)
+		sortBtn.MouseButton1Click:Connect(function()
+			local idx = table.find(sortOrder, FeatureListState.SortBy) or 1
+			FeatureListState.SortBy = sortOrder[(idx % #sortOrder) + 1]
+			reopenFeatureList()
+		end)
+
+		-- V66 Groessen-Button (Kompakt / Normal / Gross)
+		local sizeOrder = { "Kompakt", "Normal", "Gross" }
+		local sizeBtn = Instance.new("TextButton", filterBar)
+		sizeBtn.Size = UDim2.fromOffset(122, 26)
+		sizeBtn.Position = UDim2.new(1, -122, 0, 0)
+		sizeBtn.BackgroundColor3 = Colors.ElementBg
+		sizeBtn.BorderSizePixel = 0
+		sizeBtn.Text = "Groesse: " .. FeatureListState.SizeMode
+		sizeBtn.Font = Enum.Font.GothamMedium
+		sizeBtn.TextSize = 11
+		sizeBtn.TextColor3 = Colors.TextMain
+		corner(sizeBtn, 5)
+		sizeBtn.MouseButton1Click:Connect(function()
+			local idx = table.find(sizeOrder, FeatureListState.SizeMode) or 2
+			FeatureListState.SizeMode = sizeOrder[(idx % #sizeOrder) + 1]
+			reopenFeatureList()
+		end)
+
+		-- V66 Multi-Select Bulk-Bar (erscheint bei Shift+Klick-Auswahl)
+		local bulkBar = Instance.new("Frame", panel)
+		bulkBar.Size = UDim2.new(1, -40, 0, 28)
+		bulkBar.Position = UDim2.new(0, 20, 1, -36)
+		bulkBar.BackgroundColor3 = Colors.GroupHeaderBg
+		bulkBar.Visible = false
+		corner(bulkBar, 6)
+		stroke(bulkBar, Colors.Accent, 1)
+
+		local bulkLbl = Instance.new("TextLabel", bulkBar)
+		bulkLbl.Size = UDim2.new(0.45, 0, 1, 0)
+		bulkLbl.Position = UDim2.new(0, 10, 0, 0)
+		bulkLbl.BackgroundTransparency = 1
+		bulkLbl.Font = Enum.Font.GothamBold
+		bulkLbl.TextSize = 11
+		bulkLbl.TextColor3 = Colors.Accent
+		bulkLbl.TextXAlignment = Enum.TextXAlignment.Left
+
+		local function bulkSet(targetVal: boolean)
+			local count = 0
+			for key in pairs(FeatureListState.Selected) do
+				local entry = FeatureListState.Cards[key]
+				if entry and entry.Kind == "toggle" and entry.Widget then
+					if Env.ApplyWidgetChange(entry.Widget, targetVal, { RecordUndo = true }) then
+						count += 1
+					end
+				end
+			end
+			table.clear(FeatureListState.Selected)
+			refreshFeatureList()
+			if updateBulkBar then
+				updateBulkBar()
+			end
+			if Env.Notify then
+				Env.Notify("F2 Bulk-Toggle", string.format("%d Features %s.", count, targetVal and "aktiviert" or "deaktiviert"), "Info")
+			end
+		end
+
+		local bulkOn = Instance.new("TextButton", bulkBar)
+		bulkOn.Size = UDim2.fromOffset(90, 22)
+		bulkOn.Position = UDim2.new(1, -284, 0.5, -11)
+		bulkOn.BackgroundColor3 = Colors.GreenBtn
+		bulkOn.Text = "Alle AN"
+		bulkOn.Font = Enum.Font.GothamBold
+		bulkOn.TextSize = 10
+		bulkOn.TextColor3 = Color3.new(1, 1, 1)
+		corner(bulkOn, 4)
+		bulkOn.MouseButton1Click:Connect(function()
+			bulkSet(true)
+		end)
+
+		local bulkOff = Instance.new("TextButton", bulkBar)
+		bulkOff.Size = UDim2.fromOffset(90, 22)
+		bulkOff.Position = UDim2.new(1, -188, 0.5, -11)
+		bulkOff.BackgroundColor3 = Colors.RedBtn
+		bulkOff.Text = "Alle AUS"
+		bulkOff.Font = Enum.Font.GothamBold
+		bulkOff.TextSize = 10
+		bulkOff.TextColor3 = Color3.new(1, 1, 1)
+		corner(bulkOff, 4)
+		bulkOff.MouseButton1Click:Connect(function()
+			bulkSet(false)
+		end)
+
+		local bulkClr = Instance.new("TextButton", bulkBar)
+		bulkClr.Size = UDim2.fromOffset(86, 22)
+		bulkClr.Position = UDim2.new(1, -92, 0.5, -11)
+		bulkClr.BackgroundColor3 = Colors.ElementBg
+		bulkClr.Text = "Abbrechen"
+		bulkClr.Font = Enum.Font.GothamMedium
+		bulkClr.TextSize = 10
+		bulkClr.TextColor3 = Colors.TextMain
+		corner(bulkClr, 4)
+		bulkClr.MouseButton1Click:Connect(function()
+			table.clear(FeatureListState.Selected)
+			refreshFeatureList()
+			if updateBulkBar then
+				updateBulkBar()
+			end
+		end)
+
+		updateBulkBar = function()
+			local n = 0
+			for _ in pairs(FeatureListState.Selected) do
+				n += 1
+			end
+			bulkBar.Visible = n > 0
+			bulkLbl.Text = string.format("%d ausgewaehlt (Multi-Select)", n)
 		end
 
 		local scroll = Instance.new("ScrollingFrame", panel)
 		scroll.Name = "Content"
-		scroll.Size = UDim2.new(1, -40, 1, -112)
-		scroll.Position = UDim2.new(0, 20, 0, 98)
+		scroll.Size = UDim2.new(1, -40, 1, -140)
+		scroll.Position = UDim2.new(0, 20, 0, 94)
 		scroll.BackgroundTransparency = 1
 		scroll.BorderSizePixel = 0
 		scroll.ScrollBarThickness = 4
@@ -44475,6 +44808,7 @@ do
 			end
 		end
 
+		local cardSz = CARD_SIZES[FeatureListState.SizeMode] or CARD_SIZES.Normal
 		local blockOrder = 0
 		local function addCategoryBlock(catName: string, entries: { any })
 			if #entries == 0 then
@@ -44505,7 +44839,7 @@ do
 			grid.BackgroundTransparency = 1
 			grid.Visible = not isCollapsed
 			local gridLayout = Instance.new("UIGridLayout", grid)
-			gridLayout.CellSize = UDim2.fromOffset(240, 46)
+			gridLayout.CellSize = UDim2.fromOffset(cardSz.X, cardSz.Y)
 			gridLayout.CellPadding = UDim2.fromOffset(8, 8)
 			gridLayout.SortOrder = Enum.SortOrder.LayoutOrder
 
@@ -44539,15 +44873,15 @@ do
 
 		refreshFeatureList()
 		if (Env.UIMotionFactor or 1) > 0 then
-			panel.Position = UDim2.new(0.5, -400, 0.5, -280)
+			panel.Position = UDim2.new(0.5, -410, 0.5, -285)
 			Svc.Tween:Create(panel, TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
-				Position = UDim2.new(0.5, -400, 0.5, -300),
+				Position = UDim2.new(0.5, -410, 0.5, -305),
 			}):Play()
 		end
 		FeatureListState.Open = true
 	end
 
-	Env.RegisterCleanup("V65FeatureList", Env.CloseFeatureList)
+	Env.RegisterCleanup("V66FeatureList", Env.CloseFeatureList)
 end
 
 -- V65: Bootstrap & Checksum-Status
@@ -44566,7 +44900,26 @@ do
 end
 
 --[[
-Änderungen in GamePro 65.0.0 für PC
+Änderungen in GamePro 66.0.0 für PC
+
+• Bugfixes aus V65-Analyse
+  - getToastMaxStack()-Helper clampt State.ToastMaxStack immer sauber auf 1–8 (auch nach manuell editierten Profilen).
+  - LoaderStages mit --!strict Typ-Annotation und Empty-Stages-Guard (verhindert Division durch 0).
+
+• Notification-System V66
+  - Toast-Hover-Pause: Fahren ueber einen Toast pausiert Countdown & Progress-Bar, bis die Maus wieder weg ist.
+
+• F2-Funktionsliste V66
+  - Fuzzy-Matching in der Suche (findet z.B. "fli" -> "Fly" / "Flight Mode").
+  - Konfigurierbare Sortierung (Name / Status / Recent) und Kartengroesse (Kompakt / Normal / Gross).
+  - Multi-Select + Bulk-Toggle (Shift+Klick waehlt mehrere Features aus -> "Alle AN" / "Alle AUS").
+  - Hover-Tooltips mit Kategorie- und Bedienhinweis pro Feature-Karte.
+
+• Cinematic Loader V66
+  - Loader-Skip via ESC, Stage-Counter ("3/6 Stages"), konfigurierbares Logo (Startup.LoaderLogo),
+    Loader-Themes (Dark / Light / HighContrast), Sound-Queue pro Stage und Fehler-Stage (Env.LoaderError).
+
+Historie — Änderungen in GamePro 65.0.0 für PC
 
 • Neue F2-Funktionsliste (Env.ToggleFeatureList)
   - Sortiertes Grid-Overlay aller Features nach Kategorie (mit Icons, Favoriten oben, einklappbare Kategorien).
